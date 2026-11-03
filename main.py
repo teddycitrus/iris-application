@@ -25,6 +25,9 @@ import math
 from pathlib import Path
 import queue
 import sys
+import os
+import shutil
+import subprocess
 
 # Note: win10toast is OS-specific (Windows). It may not work in all environments.
 try:
@@ -165,6 +168,10 @@ LEFT_EYE_INDICES = [33, 133, 160, 159, 145, 163]
 MOUTH_OPEN_THRESHOLD = 0.09
 MOUTH_HOLD_TIME = 1.5
 
+# "auto" uses Hex (https://anoma.ly/hex) when it is installed and falls back to VOSK.
+SPEECH_BACKEND = "auto"   # "auto", "hex" or "vosk"
+HEX_TIMEOUT = 30          # seconds to wait for Hex to start or return a transcript
+
 # --- D. SCROLL CONTROL PARAMETERS ---
 SCROLL_REGION_PERCENTAGE = 0.30
 SCROLL_AMOUNT = 100
@@ -179,45 +186,87 @@ TOGGLE_HOTKEY = "ctrl+alt+e"   # press anywhere to pause/resume all control (sam
 QUIT_HOTKEY = "ctrl+alt+q"     # press anywhere to quit the app cleanly
 
 # =========================================================================
-# PRELOAD VOSK MODEL AT STARTUP
+# SPEECH BACKEND: HEX IF INSTALLED, OTHERWISE PRELOAD VOSK
 # =========================================================================
+def find_hex_executable():
+    """Locate hex.exe: HEX_EXE, then the managed install's current version, then PATH."""
+    if os.environ.get("HEX_EXE"):
+        return os.environ["HEX_EXE"]
+    support = Path(os.environ.get("APPDATA", "")) / "hex"
+    pointer = support / "current-version"
+    if pointer.exists():
+        exe = support / "versions" / pointer.read_text().strip() / "hex.exe"
+        if exe.exists():
+            return str(exe)
+    return shutil.which("hex")
+
+
+def run_hex(*args):
+    """Run a Hex control command against the running app."""
+    return subprocess.run(
+        [hex_exe, *args], capture_output=True, text=True, encoding="utf-8",
+        timeout=HEX_TIMEOUT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+
+
 print("\n" + "="*60)
-print("PRELOADING VOSK MODEL FOR FASTER TRANSCRIPTION")
+print("PREPARING SPEECH RECOGNITION")
 print("="*60)
 
+hex_exe = None
 vosk_model = None
 vosk_available = False
 vosk_preload_success = False
 transcribed_text_queue = queue.Queue()
 
-try:
-    from vosk import Model, KaldiRecognizer
-    import sounddevice as sd
-
-    MODEL_PATH = "vosk-model-en-us-0.22"
-    SAMPLE_RATE = 16000
-
-    if not Path(MODEL_PATH).exists():
-        print(f"VOSK model folder '{MODEL_PATH}' not found!")
-        print("   Download from: https://alphacephei.com/vosk/models")
-        vosk_available = False
+if SPEECH_BACKEND in ("auto", "hex"):
+    hex_exe = find_hex_executable()
+    if hex_exe:
+        try:
+            # `hex start` opens Hex if needed and returns once it answers.
+            if run_hex("start").returncode == 0:
+                print(f"Using Hex for dictation: {hex_exe}")
+            else:
+                print("Hex is installed but did not start.")
+                hex_exe = None
+        except (OSError, subprocess.TimeoutExpired) as e:
+            print(f"Hex is installed but could not be reached: {e}")
+            hex_exe = None
     else:
-        print(f"Found VOSK model at: {MODEL_PATH}")
-        print("Loading model (this may take 15-30 seconds)...")
+        print("Hex not found (install from https://anoma.ly/hex).")
 
-        start_load_time = time.time()
-        vosk_model = Model(MODEL_PATH)
-        load_time = time.time() - start_load_time
+if hex_exe is None and SPEECH_BACKEND != "hex":
+    try:
+        from vosk import Model, KaldiRecognizer
+        import sounddevice as sd
 
-        print(f"VOSK model loaded successfully in {load_time:.1f} seconds!")
-        vosk_available = True
-        vosk_preload_success = True
+        MODEL_PATH = "vosk-model-en-us-0.22"
+        SAMPLE_RATE = 16000
 
-except ImportError:
-    print("VOSK not installed. Speech transcription disabled.")
-    print("   To enable: pip install vosk sounddevice")
-except Exception as e:
-    print(f"VOSK initialization failed: {e}")
+        if not Path(MODEL_PATH).exists():
+            print(f"VOSK model folder '{MODEL_PATH}' not found!")
+            print("   Download from: https://alphacephei.com/vosk/models")
+            vosk_available = False
+        else:
+            print(f"Found VOSK model at: {MODEL_PATH}")
+            print("Loading model (this may take 15-30 seconds)...")
+
+            start_load_time = time.time()
+            vosk_model = Model(MODEL_PATH)
+            load_time = time.time() - start_load_time
+
+            print(f"VOSK model loaded successfully in {load_time:.1f} seconds!")
+            vosk_available = True
+            vosk_preload_success = True
+
+    except ImportError:
+        print("VOSK not installed. Speech transcription disabled.")
+        print("   To enable: pip install vosk sounddevice")
+    except Exception as e:
+        print(f"VOSK initialization failed: {e}")
+
+speech_available = hex_exe is not None or vosk_preload_success
+speech_backend_name = "Hex" if hex_exe else "VOSK"
 
 print("="*60 + "\n")
 
@@ -596,6 +645,39 @@ def vosk_listener_thread(transcribing_flag, text_queue, model):
         transcribing_flag[0] = False
 
 # =========================================================================
+# HEX LISTENER THREAD
+# =========================================================================
+def hex_listener_thread(transcribing_flag, text_queue):
+    """Record through the running Hex app; Hex transcribes on device and Iris types the result."""
+    try:
+        result = run_hex("dictation", "start")
+        if result.returncode != 0:
+            log_action(f"Hex could not start dictation: {(result.stderr or result.stdout).strip()}")
+            return
+        log_action("Hex recording - speak now!")
+
+        while transcribing_flag[0]:
+            time.sleep(0.1)
+
+        # --print waits for the transcript and prints it instead of pasting; exit 4 means no speech.
+        result = run_hex("dictation", "stop", "--print")
+        text = result.stdout.strip()
+        if result.returncode == 0 and text:
+            text_queue.put(text)
+            log_action(f"Queued for typing: '{text}'")
+        elif result.returncode == 4:
+            log_action("Hex heard no speech")
+        else:
+            log_action(f"Hex dictation failed: {(result.stderr or result.stdout).strip()}")
+
+        log_action("Transcription complete")
+
+    except (OSError, subprocess.TimeoutExpired) as e:
+        log_action(f"Hex error: {e}")
+    finally:
+        transcribing_flag[0] = False
+
+# =========================================================================
 # MAIN CONTROL FUNCTION
 # =========================================================================
 def start_unified_control():
@@ -726,7 +808,7 @@ def start_unified_control():
     else:
         print("  - (global on/off hotkey disabled - run: pip install keyboard)")
     print(f"\nScreen Info: {screen_width}x{screen_height}")
-    print(f"Speech: {'READY (preloaded)' if vosk_preload_success else 'UNAVAILABLE'}")
+    print(f"Speech: {f'READY ({speech_backend_name})' if speech_available else 'UNAVAILABLE'}")
     print("="*60 + "\n")
 
     try:
@@ -765,7 +847,8 @@ def start_unified_control():
                 fps_timer = current_time
 
             # Determine lock state
-            INPUT_LOCKED = is_transcribing[0] or is_typing_active or not transcribed_text_queue.empty() or is_paused
+            speech_busy = vosk_thread is not None and vosk_thread.is_alive()
+            INPUT_LOCKED = is_transcribing[0] or speech_busy or is_typing_active or not transcribed_text_queue.empty() or is_paused
 
             # Process typing queue
             if not transcribed_text_queue.empty() and not is_typing_active:
@@ -994,7 +1077,7 @@ def start_unified_control():
                 both_eyes_closed_now = (left_ear < blink_threshold) and (right_ear < blink_threshold)
 
                 # MOUTH DETECTION
-                if vosk_available and vosk_model:
+                if speech_available:
                     mouth_pts = extract_landmarks_points(landmarks, MOUTH_INDICES, w, h)
                     mar = mouth_aspect_ratio(mouth_pts)
 
@@ -1007,17 +1090,25 @@ def start_unified_control():
 
                     elif mouth_open_now and is_mouth_open:
                         if current_time - mouth_open_start_time >= MOUTH_HOLD_TIME:
-                            if not is_transcribing[0]:
+                            if not is_transcribing[0] and speech_busy:
+                                log_action("Still transcribing the last recording")
+                            elif not is_transcribing[0]:
                                 # START TRANSCRIPTION
                                 is_transcribing[0] = True
 
                                 while not transcribed_text_queue.empty():
                                     transcribed_text_queue.get()
 
-                                vosk_thread = threading.Thread(
-                                    target=vosk_listener_thread,
-                                    args=(is_transcribing, transcribed_text_queue, vosk_model)
-                                )
+                                if hex_exe:
+                                    vosk_thread = threading.Thread(
+                                        target=hex_listener_thread,
+                                        args=(is_transcribing, transcribed_text_queue)
+                                    )
+                                else:
+                                    vosk_thread = threading.Thread(
+                                        target=vosk_listener_thread,
+                                        args=(is_transcribing, transcribed_text_queue, vosk_model)
+                                    )
                                 vosk_thread.daemon = True
                                 vosk_thread.start()
 
@@ -1207,8 +1298,8 @@ if __name__ == "__main__":
     print("  - Wink commands")
     print("  - Speech control")
 
-    if vosk_preload_success:
-        print("\nSpeech model preloaded - transcription ready!")
+    if speech_available:
+        print(f"\nSpeech ready via {speech_backend_name}!")
     else:
         print("\nSpeech recognition unavailable")
 
