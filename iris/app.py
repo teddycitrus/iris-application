@@ -1,0 +1,336 @@
+"""Iris: gaze moves the cursor, blinks click, an open mouth starts dictation."""
+
+import argparse
+import gc
+import sys
+import time
+from collections import deque
+
+import numpy as np
+
+from . import desktop
+from .blinks import Gestures
+from .calibrate import CalibrationWindow
+from .calibration import ScreenModel, condense
+from .camera import Camera
+from .nudge import Nudge
+from .pointer import Pointer
+from .smoothing import FixationFilter
+from .speech import Speech
+from .tracker import Tracker
+from .weights import data_dir
+
+MOUTH_OPEN = 0.09           # lip gap over mouth width
+MOUTH_HOLD = 1.5            # seconds
+REFRESH_HOLD = 4.0          # eyes closed this long: refresh the calibration instead of pausing
+CLICK_COOLDOWN = 0.6
+FACE_GONE = 1.0             # seconds without a face after which a drag is let go
+SCROLL_ZONE = 0.30          # top and bottom share of the screen where a right wink scrolls
+SCROLL_STEP, SCROLL_EVERY = 100, 0.3
+LOOK_AWAY = 0.20            # gaze further outside the screen than this share freezes the cursor
+PAUSE, QUIT, REFRESH, CALIBRATE = "E", "Q", "R", "C"      # with Ctrl+Alt
+
+
+def log(message):
+    print(f"[{time.strftime('%H:%M:%S')}] {message}", flush=True)
+
+
+class Controller:
+    """Decides what each gaze sample does. Holds no camera, window or network."""
+
+    def __init__(self, model, pointer, speech=None, out=desktop, click="double", nudge=True):
+        self.model, self.pointer, self.speech, self.out = model, pointer, speech, out
+        self.click_style = click
+        self.filter = FixationFilter(model.noise_px)
+        self.nudge = Nudge(model.px[0]) if nudge else None
+        self.gestures = Gestures()
+        self.paused = False
+        self.wants = None           # "refresh" or "calibrate", handled by the main loop
+        self._rays = deque(maxlen=40)
+        self._latched = None
+        self._last_click = self._last_scroll = -10.0
+        self._mouth_since = None
+        self._closed_since = None
+        self._stage = 0
+        self._lost = None           # no face since
+        self._flip = False
+        self._pressed = False
+        self.dragging = False
+        self.learned = 0
+
+    @property
+    def locked(self):
+        return self.paused or (self.speech is not None and self.speech.busy)
+
+    def request_pause(self):
+        """Pause or resume at the next frame. Safe to call from any thread."""
+        self._flip = True
+
+    def toggle_pause(self):
+        self.paused = not self.paused
+        self.drop()
+        self.pointer.rest()
+        self.filter.reset()
+        if self.nudge:
+            self.nudge.reset()
+        self.out.tone((440, 90), (330, 120)) if self.paused else self.out.tone((330, 90), (440, 120))
+        log("Paused" if self.paused else "Resumed")
+        if self.paused and self.learned:
+            self.model.save()
+
+    def update(self, sample, t):
+        if self._flip:
+            self._flip = False
+            self.toggle_pause()
+        self._type()
+        in_use = self.pointer.check_mouse()
+        if sample is None:
+            self._lost = self._lost or t
+            self.gestures.reset()
+            self._closed_since = self._latched = None
+            self.pointer.rest()
+            if t - self._lost > FACE_GONE:
+                self._mouth_since = None
+                self.drop()
+            return
+        self._lost = None
+        self._dictation(sample, t)
+        self._long_closure(sample, t)
+        events = self.gestures.update(sample.closed, t)
+        if self.locked:
+            self.drop()
+            self.pointer.rest()
+            return
+        if sample.closed.any() and self._latched is None:
+            self._latched = self.pointer.heading()      # where the user was aiming before the lids moved
+        if sample.steady:
+            self._rays.append((t, sample.direction, sample.pose))
+        self._learn(t, in_use)
+        if not in_use:
+            self._point(sample, t)
+            self._act(events, t)
+        if self.gestures.idle:
+            self._latched = None
+
+    def _point(self, sample, t):
+        if not sample.steady or self.gestures.wink is not None:
+            return
+        xy = self.model(sample.direction, sample.pose)
+        away = self.model.px * LOOK_AWAY
+        if (xy < -away).any() or (xy > self.model.px + away).any():
+            self.pointer.rest()
+            return
+        if self.nudge and (self.filter.t is None or t - self.filter.t > self.filter.GAP):
+            self.nudge.reset()
+        point = self.filter(xy, t)
+        if self.nudge:
+            point = self.nudge(point, self.filter.saccade, sample.pose[3:], t)
+        self.pointer.aim(point)
+
+    def _act(self, events, t):
+        ready = t - self._last_click > CLICK_COOLDOWN
+        left = "blink-2" if self.click_style == "double" else "long"
+        for e in events:
+            if self.dragging:
+                if e in ("blink-2", "blink-3", "blink-4", "long"):
+                    self._return()
+                    self.drop()
+                    self._last_click = t
+            elif e == "blink-4" and ready:
+                self._return()
+                self.out.press(True)
+                self.dragging = True
+                self.out.tone((660, 60))
+                log("Picked up; a double blink drops")
+            elif e == left and ready:
+                self._click(desktop.LEFT, "Left click", t)
+            elif e == "blink-3" and ready:
+                self._click(desktop.RIGHT, "Right click", t)
+            elif e == "wink-left" and ready:
+                self.out.alt_tab()
+                self._last_click = t
+                log("Alt+Tab")
+        if self.gestures.wink == 0 and t - self._last_scroll > SCROLL_EVERY:
+            y = self.out.cursor()[1] / self.model.px[1]
+            if y < SCROLL_ZONE or y > 1 - SCROLL_ZONE:
+                self.out.scroll(SCROLL_STEP if y < SCROLL_ZONE else -SCROLL_STEP)
+                self._last_scroll = t
+
+    def _return(self):
+        """Back to where the user was aiming before the lids moved."""
+        if self._latched is not None:
+            self.pointer.jump(self._latched)
+
+    def drop(self):
+        """Let go of the mouse button if a drag is under way."""
+        if self.dragging:
+            self.dragging = False
+            self.out.press(False)
+            log("Dropped")
+
+    def _click(self, button, name, t):
+        self._return()
+        self.out.click(button)
+        self._last_click = t
+        log(f"{name} at {self.out.cursor()}")
+
+    def _long_closure(self, sample, t):
+        """Both eyes closed: past HOLD pauses or resumes, past REFRESH_HOLD refreshes. Acts on opening."""
+        if self.speech is not None and self.speech.busy:
+            self._closed_since = None
+        elif sample.closed.all():
+            if self._closed_since is None:
+                self._closed_since, self._stage = t, 0
+            held = t - self._closed_since
+            stage = 2 if held >= REFRESH_HOLD else 1 if held >= Gestures.HOLD else 0
+            if stage > self._stage:
+                self._stage = stage
+                self.out.tone((520 if stage == 1 else 780, 80))
+        elif self._closed_since is not None and (self._stage == 0 or not sample.closed.any()):
+            if self._stage == 1:
+                self.toggle_pause()
+            elif self._stage == 2 and not self.paused:
+                self.wants = "refresh"
+            self._closed_since = None
+
+    def _dictation(self, sample, t):
+        if self.speech is None or not self.speech.available or (self.paused and not self.speech.recording):
+            return
+        if sample.mouth <= MOUTH_OPEN:
+            self._mouth_since = None
+        elif self._mouth_since is None:
+            self._mouth_since = t
+        elif t - self._mouth_since >= MOUTH_HOLD:
+            self._mouth_since = float("inf")        # one toggle per opening
+            started = self.speech.toggle()
+            if started is not None:
+                self.out.tone((660, 100)) if started else self.out.tone((520, 100))
+                log("Recording" if started else "Recording stopped")
+
+    def _type(self):
+        if self.speech is None or self.speech.texts.empty():
+            return
+        text = self.speech.texts.get()
+        self.out.type_text(text + " ")
+        log(f"Typed: {text}")
+
+    def _learn(self, t, in_use):
+        """A click with the real mouse shows where the user is looking: use it to stay calibrated."""
+        down = self.out.left_button_down() and not self.dragging
+        clicked, self._pressed = down and not self._pressed, down
+        if not clicked or not in_use:
+            return
+        rays = [(d, o) for s, d, o in self._rays if 0.0 < t - s < 0.5]
+        if len(rays) >= 4:
+            d, o, _ = condense(rays)
+            if self.model.add_click(d, o, np.array(self.out.cursor(), float)):
+                self.learned += 1
+                if self.learned % 5 == 0:
+                    self.model.save()
+
+
+def calibrate(tracker, px, cm, model=None):
+    result = CalibrationWindow(tracker, px, cm, log).run(refresh=model)
+    gc.collect()        # Tcl aborts the process if its window is collected on another thread
+    if result is not None:
+        result.save()
+    return result
+
+
+def run(args):
+    desktop.be_dpi_aware()
+    px, cm = desktop.screen_size()
+    log(f"Screen {px[0]}x{px[1]} px, {cm[0]:.0f}x{cm[1]:.0f} cm")
+    model = None if args.calibrate else ScreenModel.load(px)
+    tracker = Tracker(Camera(args.camera))
+    log(f"Networks on {tracker.gaze.net.device}")
+    speech = None if args.no_speech else Speech(log=log)
+    if speech:
+        log(f"Dictation: {speech.name or 'unavailable'}")
+    tracker.start()
+    try:
+        if model is None:
+            model = calibrate(tracker, px, cm)
+        if model is None:
+            return 0
+        tracker.lids.usual = model.eyes_open
+        loop(tracker, model, speech, px, cm, args)
+        return 0
+    finally:
+        tracker.stop()
+        if speech:
+            speech.close()
+
+
+def loop(tracker, model, speech, px, cm, args):
+    pointer = Pointer(px).start()
+    control = Controller(model, pointer, speech, click=args.click, nudge=not args.no_nudge)
+    quit_now = []
+    keys = desktop.Hotkeys({
+        PAUSE: control.request_pause,
+        QUIT: lambda: quit_now.append(True),
+        REFRESH: lambda: setattr(control, "wants", "refresh"),
+        CALIBRATE: lambda: setattr(control, "wants", "calibrate"),
+    }).start()
+    if keys.failed:
+        log("Another program already uses Ctrl+Alt+" + ", ".join(keys.failed))
+    log("Running. Ctrl+Alt+E pause, Ctrl+Alt+R refresh, Ctrl+Alt+C calibrate, Ctrl+Alt+Q quit")
+    report = time.perf_counter()
+    cpu = time.process_time()
+    tracker.frames, tracker.busy = 0, 0.0
+    try:
+        while not quit_now:
+            sample = tracker.read()
+            now = time.perf_counter()
+            control.update(sample, sample.t if sample else now)
+            if control.wants:
+                control.drop()
+                pointer.rest()
+                fresh = calibrate(tracker, px, cm, model if control.wants == "refresh" else None)
+                if fresh is not None:
+                    model = control.model = fresh
+                    control.filter = FixationFilter(model.noise_px)
+                    tracker.lids.usual = model.eyes_open
+                control.wants = None
+                report, cpu = time.perf_counter(), time.process_time()
+                tracker.frames, tracker.busy = 0, 0.0
+            elif args.verbose and now - report >= 5:
+                used = time.process_time()
+                log(f"{tracker.frames / (now - report):.0f} FPS, {tracker.busy / max(1, tracker.frames) * 1e3:.1f} ms "
+                    f"per frame, {100 * (used - cpu) / (now - report):.0f}% of one core")
+                report, cpu = now, used
+                tracker.frames, tracker.busy = 0, 0.0
+    except KeyboardInterrupt:
+        pass
+    finally:
+        control.drop()
+        keys.stop()
+        pointer.stop()
+        if control.learned:
+            model.save()
+            log(f"Learned from {control.learned} mouse clicks")
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="iris", description="Control the computer with your eyes.")
+    p.add_argument("--calibrate", action="store_true", help="calibrate again before starting")
+    p.add_argument("--camera", type=int, default=0, help="camera number")
+    p.add_argument("--click", choices=("double", "long"), default="double",
+                   help="left click with a double blink or with one long blink")
+    p.add_argument("--no-nudge", action="store_true", help="do not fine-tune the cursor with the head")
+    p.add_argument("--no-speech", action="store_true", help="do not start dictation")
+    p.add_argument("--verbose", action="store_true", help="print frame rate and CPU load every 5 s")
+    args = p.parse_args(argv)
+    if sys.stdout is None:      # started without a console
+        sys.stdout = sys.stderr = open(data_dir() / "iris.log", "w", buffering=1, encoding="utf-8")
+    try:
+        return run(args)
+    except (RuntimeError, OSError) as e:
+        log(f"Stopped: {e}")
+        desktop.tone((400, 150), (300, 150), (200, 300))
+        time.sleep(0.8)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

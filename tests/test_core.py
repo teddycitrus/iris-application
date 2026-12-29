@@ -1,0 +1,350 @@
+import io
+import pickle
+
+import numpy as np
+import pytest
+
+from fakes import PERSON, look_at
+from iris import calibration, weights
+from iris.blinks import Gestures, Lids
+from iris.calibration import ScreenModel, condense
+from iris.camera import Frame
+from iris.smoothing import FixationFilter, Glide
+
+PX, CM = (1920, 1200), (30.1, 18.8)
+OPEN, BOTH = np.array([False, False]), np.array([True, True])
+RIGHT, LEFT = np.array([True, False]), np.array([False, True])
+
+
+def cm(px):
+    return (PX[0] / 2 - px[0]) * CM[0] / PX[0], px[1] * CM[1] / PX[1]
+
+
+def seen(px, origin=(0, -8, 52), noise=0.0, rng=None, head=(0, 0)):
+    pose = np.array([*origin, *head], float)
+    d = look_at(cm(px), pose)
+    if noise:
+        d = d + rng.normal(0, noise, 3)
+    return d / np.linalg.norm(d), pose, np.array(px, float)
+
+
+def grid(n, **k):
+    return [seen((x, y), **k) for y in np.linspace(80, 1120, n) for x in np.linspace(80, 1840, n)]
+
+
+# Calibration
+
+def test_calibration_recovers_a_person_and_survives_head_movement():
+    model = ScreenModel(PX, CM).fit(grid(4))
+    for origin in ((0, -8, 52), (6, -5, 60), (-7, -10, 45)):
+        errors = [np.linalg.norm(model(d, o) - xy) for d, o, xy in grid(3, origin=origin)]
+        assert np.mean(errors) < 60, origin
+
+
+def test_one_bad_dot_does_not_ruin_the_fit():
+    rows = grid(4)
+    rows[5] = (rows[5][0], rows[5][1], np.array([1900.0, 1150.0]))
+    model = ScreenModel(PX, CM).fit(rows)
+    good = [np.linalg.norm(model(d, o) - xy) for i, (d, o, xy) in enumerate(rows) if i != 5]
+    assert np.mean(good) < 60
+
+
+def test_noisy_data_cannot_push_the_model_far_from_sensible_values():
+    rng = np.random.default_rng(0)
+    rows = [(*seen((960, 600), noise=0.05, rng=rng)[:2], rng.uniform((0, 0), PX)) for _ in range(12)]
+    model = ScreenModel(PX, CM).fit(rows)
+    assert (np.abs(model.params) < 4 * calibration.SPREAD).all()
+
+
+def test_contradictory_dots_end_in_a_bounded_model():
+    # Eyes seen from the side with no vertical signal, head moving: plain Gauss-Newton ran away here.
+    rng = np.random.default_rng(3)
+    rows = []
+    for y in np.linspace(80, 1120, 5):
+        for x in np.linspace(80, 1840, 6):
+            d, _, xy = seen((x, 600), origin=(12, 0, 60))
+            d = d + [-0.25, 0.2, 0] + rng.normal(0, 0.03, 3)
+            rows.append((d / np.linalg.norm(d), np.array([3 + rng.normal(0, 4), -10.0, 45 + rng.normal(0, 6), 0, 0]), xy))
+    model = ScreenModel(PX, CM)
+    error = lambda: np.median([np.linalg.norm(model(d, o) - xy) for d, o, xy in rows])
+    before = error()
+    model.fit(rows)
+    assert error() < before and (np.abs(model.params) < 8 * calibration.SPREAD).all()
+    further = [np.linalg.norm(model(d, o + [0, 0, 17, 0, 0]) - xy) for d, o, xy in rows]
+    assert np.max(further) < 3000
+
+
+def test_clicks_correct_drift():
+    model = ScreenModel(PX, CM).fit(grid(3))
+    turn = np.array([0.03, -0.04, 0])
+
+    def drifted(px):
+        d, o, xy = seen(px)
+        d = d + turn
+        return d / np.linalg.norm(d), o, xy
+
+    spots = [(400, 300), (1500, 900), (960, 600), (1500, 300), (400, 900)]
+    before = np.mean([np.linalg.norm(model(d, o) - xy) for d, o, xy in map(drifted, spots)])
+    for d, o, xy in map(drifted, [(300, 500), (1600, 700), (900, 200), (1000, 1000)]):
+        assert model.add_click(d, o, xy)
+    after = np.mean([np.linalg.norm(model(d, o) - xy) for d, o, xy in map(drifted, spots)])
+    assert after < 0.6 * before
+
+
+def test_a_click_far_from_the_gaze_is_ignored():
+    model = ScreenModel(PX, CM).fit(grid(3))
+    d, o, _ = seen((200, 200))
+    assert not model.add_click(d, o, np.array([1700.0, 1000.0]))
+    assert model.clicks == []
+
+
+def test_model_survives_a_save_and_is_refused_for_another_screen(tmp_path):
+    model = ScreenModel(PX, CM).fit(grid(3))
+    model.eyes_open, model.error_px, model.distance = np.array([0.9, 0.8]), 71.0, 52.0
+    d, o, _ = seen((700, 300))
+    model.add_click(d, o, np.array([705.0, 310.0]))
+    model.save(tmp_path / "c.json")
+    again = ScreenModel.load(PX, tmp_path / "c.json")
+    assert np.allclose(again(d, o), model(d, o)) and len(again.clicks) == 1
+    assert ScreenModel.load((1280, 800), tmp_path / "c.json") is None
+    (tmp_path / "c.json").write_text("{broken")
+    assert ScreenModel.load(PX, tmp_path / "c.json") is None
+
+
+def test_wild_rays_stay_finite():
+    model = ScreenModel(PX, CM).fit(grid(3))
+    for d in ((1, 0, 0), (0, 1, 0), (0, 0, 1), (0, -1, 0.01)):
+        assert np.isfinite(model(np.array(d, float), np.array([0, -8, 52.0, 0, 0]))).all()
+
+
+def session(rng, noise, lag=0.15, blind=False):
+    """What the calibration window collects from a simulated person who trails the dot by `lag`."""
+    from iris.calibrate import CHECKS, DOTS, LOOP
+    from iris.tracker import Sample
+
+    def look(t, px, origin=(0, -8, 52), head=(0, 0)):
+        d, o, _ = seen(px, origin, noise, rng, head)
+        return Sample(t, d, o, np.array([0.9, 0.9]), np.array([False, False]), True, 0.0)
+
+    times = np.arange(0, 18, 1 / 60)
+    path = np.array([[np.interp(t, np.linspace(0, 18, 5), np.array(LOOP)[:, k] * PX[k]) for k in (0, 1)] for t in times])
+    at = lambda t: [np.interp(t - lag, times, path[:, k]) for k in (0, 1)]
+    followed = [] if blind else [look(t, at(t)) for t in np.arange(0.6, 18, 1 / 30)]
+    still = lambda spots: [(np.array(s) * PX, [look(0, np.array(s) * PX) for _ in range(20)]) for s in spots]
+    circle = [look(0, (960, 600), (3 * np.cos(a), -8 + 2 * np.sin(a), 52), (9 * np.cos(a), 8 * np.sin(a))) for a in np.linspace(0, 6.3, 180)]
+    return np.column_stack([times, path]), followed, still(DOTS), (np.array([960.0, 600.0]), circle), still(CHECKS)
+
+
+def test_a_calibration_session_gives_an_accurate_model_despite_lag():
+    from iris.calibrate import fit_session
+    model, found = fit_session(PX, CM, *session(np.random.default_rng(0), 0.012))
+    assert model.error_px < 70 and len(found) == 5
+    assert 25 < model.noise_px.mean() < 70 and model.distance == pytest.approx(52)
+    # The head circle taught it how much a turned head misleads the gaze estimate.
+    turned = [np.linalg.norm(model(d, o) - xy) for d, o, xy in grid(3, head=(6, 8))]
+    model.params[-2:] = 0
+    unaware = [np.linalg.norm(model(d, o) - xy) for d, o, xy in grid(3, head=(6, 8))]
+    assert np.mean(turned) < 0.6 * np.mean(unaware)
+
+
+def test_a_session_without_a_face_is_refused():
+    from iris.calibrate import fit_session
+    assert fit_session(PX, CM, *session(np.random.default_rng(0), 0.012, blind=True)) is None
+
+
+def test_refresh_helps_when_followed_and_is_rejected_when_ignored():
+    from iris.calibrate import REFRESH, refreshed
+    model = ScreenModel(PX, CM).fit(grid(4))
+    before = model.params.copy()
+    spots = [np.array(s) * PX for s in REFRESH]
+    turn = np.array([0.03, -0.03, 0])
+    moved = [(seen(s)[0] + turn, seen(s)[1], s) for s in spots]
+    fresh = refreshed(model, moved, 220)
+    off = lambda m: np.mean([np.linalg.norm(m(d, o) - xy) for d, o, xy in moved])
+    assert off(fresh) < 0.5 * off(model)
+    assert refreshed(model, [(*seen((960, 600))[:2], s) for s in spots], 220) is None
+    assert np.array_equal(model.params, before) and model.clicks == []
+
+
+def test_a_camera_that_dies_is_reopened_and_then_reported(monkeypatch):
+    from iris import camera
+
+    class Dead:
+        opened = 0
+
+        def read(self):
+            raise RuntimeError("unplugged")
+
+        def release(self):
+            pass
+
+    def reopen(self):
+        Dead.opened += 1
+        return Dead()
+
+    monkeypatch.setattr(camera.Camera, "_open", reopen)
+    monkeypatch.setattr(camera.Camera, "RETRIES", 2)
+    monkeypatch.setattr(camera.time, "sleep", lambda s: None)
+    with pytest.raises(RuntimeError, match="unplugged"):
+        with camera.Camera() as c:
+            c.read(5.0)
+            c.read(5.0)
+    assert Dead.opened == 3
+
+
+def test_condense_drops_outliers():
+    rows = [(np.array([0.0, 0.1, -1.0]), np.zeros(3))] * 20 + [(np.array([0.5, 0.5, -1.0]), np.zeros(3))] * 3
+    d, _, keep = condense([(d / np.linalg.norm(d) + 1e-4 * i, o) for i, (d, o) in enumerate(rows)])
+    assert keep[:20].all() and not keep[20:].any()
+    assert abs(d[0]) < 0.01
+
+
+# Filter
+
+def noisy(rng, n, sd=50.0, corr=0.6):
+    out, e = np.zeros((n, 2)), np.zeros(2)
+    for i in range(n):
+        e = corr * e + np.sqrt(1 - corr ** 2) * rng.normal(0, sd, 2)
+        out[i] = e
+    return out
+
+
+def test_filter_is_steady_at_rest():
+    rng = np.random.default_rng(1)
+    z = noisy(rng, 900) + 500
+    f = FixationFilter((50, 50))
+    p = np.array([f(v, i / 30) for i, v in enumerate(z)])[30:]
+    assert p.std(0).max() < 0.55 * z.std(0).min()
+    assert np.linalg.norm(np.diff(p, axis=0), axis=1).mean() < 0.2 * np.linalg.norm(np.diff(z, axis=0), axis=1).mean()
+
+
+@pytest.mark.parametrize("fps", [15, 30])
+def test_filter_follows_a_look_within_three_frames(fps):
+    rng = np.random.default_rng(2)
+    late = []
+    for _ in range(40):
+        z = noisy(rng, 60) + 400
+        z[30:] += (700, 300)
+        f = FixationFilter((50, 50))
+        p = np.array([f(v, i / fps) for i, v in enumerate(z)])
+        late.append(next(i for i in range(30, 60) if np.linalg.norm(p[i] - (1100, 700)) < 150) - 30)
+    assert np.median(late) <= 1 and np.percentile(late, 90) <= 3
+
+
+def test_one_glitch_does_not_move_the_cursor_far():
+    f = FixationFilter((40, 40))
+    for i in range(30):
+        f((500, 500), i / 30)
+    f((1500, 900), 1.0)
+    assert not f.saccade and np.linalg.norm(f.point - 500) < 100
+    f((500, 500), 1.03)
+    assert not f.saccade
+
+
+def test_filter_restarts_after_a_gap():
+    f = FixationFilter()
+    f((100, 100), 0.0)
+    assert np.allclose(f((900, 900), 5.0), 900)
+
+
+def test_glide_arrives_without_overshoot_at_any_rate():
+    for dt in (1 / 240, 1 / 60, 1 / 20):
+        g = Glide()
+        g.reset((0, 0))
+        path = np.array([g((800, 0), dt) for _ in range(int(0.4 / dt))])
+        assert path[:, 0].max() <= 800.001 and path[-1, 0] > 799 and (np.diff(path[:, 0]) >= -1e-9).all()
+
+
+# Lids and gestures
+
+def play(script, fps=30):
+    """script: (closed, seconds) steps. Returns [(time, event)]."""
+    g, out, t = Gestures(), [], 0.0
+    for closed, seconds in script:
+        for _ in range(round(seconds * fps)):
+            out += [(t, e) for e in g.update(closed, t)]
+            t += 1 / fps
+    return out
+
+
+def names(script, **k):
+    return [e for _, e in play(script, **k)]
+
+
+@pytest.mark.parametrize("fps", [15, 30])
+def test_blinks_are_counted(fps):
+    blink, pause = (BOTH, 0.2), (OPEN, 0.2)
+    assert names([(OPEN, 1), blink, (OPEN, 1)], fps=fps) == ["blink-1"]
+    assert names([(OPEN, 1), blink, pause, blink, (OPEN, 1)], fps=fps) == ["blink-2"]
+    assert names([(OPEN, 1), blink, pause, blink, pause, blink, (OPEN, 1)], fps=fps) == ["blink-3"]
+
+
+def test_double_blink_is_reported_quickly():
+    t, e = play([(OPEN, 1), (BOTH, 0.2), (OPEN, 0.2), (BOTH, 0.2), (OPEN, 1)])[0]
+    assert e == "blink-2" and t < 1.6 + 0.45
+
+
+def test_flickers_and_slow_pairs_do_not_click():
+    assert "blink-2" not in names([(OPEN, 1), (BOTH, 0.06), (OPEN, 0.2), (BOTH, 0.2), (OPEN, 1)])
+    assert names([(OPEN, 1), (BOTH, 0.2), (OPEN, 0.8), (BOTH, 0.2), (OPEN, 1)]) == ["blink-1", "blink-1"]
+
+
+def test_long_blink_and_rest():
+    assert names([(OPEN, 1), (BOTH, 0.6), (OPEN, 1)]) == ["long"]
+    assert names([(OPEN, 1), (BOTH, 2.0), (OPEN, 1)]) == []
+
+
+def test_winks():
+    assert names([(OPEN, 1), (LEFT, 0.5), (OPEN, 1)]) == ["wink-left"]
+    assert names([(OPEN, 1), (RIGHT, 0.5), (OPEN, 1)]) == ["wink-right"]
+    # one lid leading or trailing in a normal blink is not a wink
+    assert names([(OPEN, 1), (LEFT, 0.07), (BOTH, 0.2), (RIGHT, 0.3), (OPEN, 1)]) == ["blink-1"]
+
+
+def lids(levels, fps=30):
+    x, out = Lids(), []
+    for i, v in enumerate(levels):
+        x.update(np.array([v, v]) * 0.9, i / fps)
+        out.append((x.closed.all(), x.steady(i / fps)))
+    return np.array(out)
+
+
+def test_blink_closes_and_freezes_the_gaze():
+    r = lids([1.0] * 60 + [0.55, 0.2, 0.15, 0.2, 0.6, 0.85] + [1.0] * 30)
+    assert r[61:64, 0].all() and not r[70:, 0].any()
+    assert not r[60:67, 1].any() and r[72:, 1].all()
+
+
+def test_looking_down_lowers_the_lids_but_keeps_tracking():
+    r = lids([1.0] * 60 + [0.7] * 60)
+    assert not r[:, 0].any() and r[70:, 1].all()
+
+
+# Images and weights
+
+def test_nv12_crop_matches_bgr():
+    import cv2
+    rng = np.random.default_rng(0)
+    bgr = cv2.resize(rng.integers(0, 255, (18, 32, 3), np.uint8), (1280, 720), interpolation=cv2.INTER_CUBIC)
+    i420 = cv2.cvtColor(bgr, cv2.COLOR_BGR2YUV_I420).ravel()
+    n = 1280 * 720
+    uv = np.stack([i420[n:n + n // 4], i420[n + n // 4:]], 1).ravel()
+    frame = Frame.from_nv12(np.r_[i420[:n], uv], 1280, 720, 0.0)
+    m = np.array([[0.9, -0.1, 300], [0.1, 0.9, 200]])
+    a, b = frame.warp(m, (128, 128)), Frame(0.0, bgr=bgr).warp(m, (128, 128))
+    assert np.abs(a.astype(int) - b).mean() < 3
+
+
+def test_crops_outside_the_image_are_safe():
+    frame = Frame(0.0, bgr=np.zeros((720, 1280, 3), np.uint8))
+    assert frame.warp(np.array([[1, 0, 5000.0], [0, 1, 5000.0]]), (64, 64)).shape == (64, 64, 3)
+    assert frame.rgb(-50, -50, 40, 40)[1] == (0, 0)
+
+
+def test_weights_file_cannot_run_code():
+    class Evil:
+        def __reduce__(self):
+            return print, ("pwned",)
+
+    with pytest.raises(pickle.UnpicklingError):
+        weights._Unpickler(io.BytesIO(pickle.dumps(Evil())), {}).load()

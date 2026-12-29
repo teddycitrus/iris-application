@@ -1,12 +1,12 @@
 @echo off
 REM Launch the Iris eye-tracking app (visible console, shows live logs).
-REM Prefers the local .venv; falls back to Python 3.12 via the py launcher.
+REM Prefers the local .venv; falls back to the default Python.
 cd /d "%~dp0.."
 
 if exist ".venv\Scripts\python.exe" (
     ".venv\Scripts\python.exe" main.py
 ) else (
-    py -3.12 main.py
+    py main.py
 )
 
 echo.

@@ -1,0 +1,76 @@
+# Mistakes and abandoned approaches
+
+Read this before changing anything in the gaze stack. Each entry says what was tried, what happened (with a number where one exists), and the rule that follows. Add an entry whenever an experiment loses.
+
+## Before the rebuild
+
+### Gaze signal
+
+1. **Fixed gain from an iris ratio to the screen** (Oct 2025: `H_RANGE 0.20-0.80`, `V_RANGE 0.40-0.60`, gain 1.5, x1.15 vertical). Every face, camera angle and seat needs different numbers. Rule: no hand-tuned gaze ranges; the mapping is fitted per user.
+2. **Vertical gaze from the iris height in the whole image** (`avg_iris_y`). It measured how high the head was, not where the eyes pointed.
+3. **Yaw correction by a magic constant** (`yaw / 40 * 0.05 * 0.5`) on top of the same signal. Rule: head compensation is learned from data or derived from geometry.
+4. **Head pose times 1.5 plus iris times 1.0** (Iris 2.0). The nose dominates the sum, so it is a head mouse with a small gaze term. It also needs a "neutral" captured from the first 20 frames, wherever the user happened to look.
+5. **Integer pixel landmarks** (`int(x * w)`) for eye geometry. The iris travels about 6 camera pixels across the whole screen, so rounding to 1 px throws away about a sixth of the range.
+6. **Quadratic ridge on MediaPipe iris ratios plus head pose, 9 points x 1 s** (`grasp_test`, Oct 30 2026). On a real face it validated at 316 px (6.5 deg) mean error with 383 px of per-frame scatter. Iris `h` spanned only 0.47 to 0.58 of the eye width over the full screen; 0.3 px of landmark noise is about 100 px of cursor. No filter can rescue that. The head terms were worse still: fitted on a still head, the same recipe replayed on recorded video lands about 2300 px away as soon as the head shifts, which is why the cursor flew around. Rule: fix the precision of the front end first, and let geometry handle the head.
+7. **Choosing the weakest ridge from too few points.** The same run picked alpha 0.001 with 15 columns and 14 targets, so eye, squared and head terms fitted each other's noise with huge opposing weights. Rule: the regularizer is scored on held-out targets and the grid extends well past the chosen value at both ends.
+
+### Smoothing
+
+8. **EMA with alpha 0.15**. Lags every movement and still jitters.
+9. **48 px deadzone on the output, then 30 px**. The cursor sticks and then hops. Rule: stability comes from detecting fixations, not from ignoring movement.
+10. **One Euro on the raw point with a large beta** (0.06 per px/s). Landmark noise has speed too, so beta opens the filter on noise. On real gaze traces Iris 2.0's setting left 60 of 62 px of jitter and 303 hops a minute: it was switched off in practice. With beta 0.0007 it is calmer but settles 120 to 250 ms late with 25 to 45 px of wander.
+
+### Capture
+
+11. **DirectShow because it "delivers higher FPS"**. Measured on this laptop: DirectShow 14 to 15 FPS and 3 to 5 s to open. Media Foundation opens in about 1 s.
+12. **Trusting the reported FPS.** In low light the sensor drops to about 14 FPS and Media Foundation, asked for RGB, repeats frames to fill the gap: 43 of 89 consecutive frames were bit-identical. Processing them doubles the cost and feeds the filter fake zero velocity. Rule: capture raw NV12 (no repeats, and 5% of a core instead of 23%) and still drop any identical frame.
+13. **Blaming resolution.** Error against image height, 15 people: 320p 2.14 deg, 480p 2.05, 576p 2.04, 720p 2.02. 720p is already on the plateau, so 1080p only costs CPU. (These people trained the correction head, so read the trend and not the values.)
+
+### Scope
+
+14. **Tracking hands every other frame** for speed, drag and pause. Measured: 31 ms of CPU per detection with no hand in view, against 9 ms for the whole face mesh. It was the most expensive thing in the app and is not needed to point with the eyes.
+15. **pyautogui for cursor movement** with its default 0.1 s pause, which capped the cursor at 10 updates per second.
+16. **Accuracy verified only with synthetic input.** `grasp_test` passed 38 tests and was unusable on a real face. Rule: accuracy claims come from real faces with known targets (`python -m bench.replay`).
+17. **A 1.25 s blink timeout and a 0.70 eye-openness threshold.** Replayed on 83 minutes of ordinary viewing this makes 127 false clicks an hour, and every real click arrives 1.25 s late. Rule: change click rules only with false clicks per hour in hand.
+
+## During the rebuild (Dec 29 2026)
+
+### Gaze network
+
+18. **Other pretrained gaze networks as the front end.** Same 9 calibration samples and the same geometry, two people: FAZE encoder 2.3 deg, ETH-XGaze ResNet18 4.1, OpenVINO gaze-estimation-adas-0002 5.8. GazeFollower's public weights reached 9.1 with ridge on its 258 features. adas-0002 is the only one with a permissive licence; it was not close.
+19. **Raw head features next to the gaze ray in a regression.** With 9 samples it doubles the error (2.6 to 6.3 deg). Rule: head position enters through geometry only.
+20. **More test-time crops** (jitter, scales, up to 10 passes). One mirrored pass gains 3 to 5%; ten passes gain nothing more.
+21. **BGR input or no histogram equalization** for the gaze network: 0.6 to 1.2 deg and 0.2 to 0.5 deg worse.
+22. **Training the correction head longer, wider, or on more people.** 600 steps on MPIIFaceGaze alone is as good as 2500 steps with 12 more people. More of the same data is not the bottleneck.
+23. **Predicting drift from head position, head pitch or lid opening.** No pattern holds across people; every version makes unseen people worse (1.65 to 2.01 deg with all of them). Rule: drift is corrected from evidence (mouse clicks, refresh dots), not predicted.
+24. **Counting every video frame as an independent calibration sample.** One second of staring is one measurement with one bias. Counting 1200 frames let bad data push the model far outside physical limits. Rule: one condensed row per dot.
+25. **Judging NPU accuracy on random images.** It looked 1 deg off; on real eye strips the difference is 0.012 deg.
+
+### Smoothing
+
+26. **Clipping surprising samples inside the average.** It slows every arrival and does not remove glitches. Rule: a jump needs two samples that agree.
+27. **Shrinking the averaging gain by the noise correlation.** Calmest filter of all, but one move in ten took over 400 ms. The mean may stay uniform; only the evidence has to be discounted.
+28. **Published thresholds** (1 deg saccade detection). At webcam noise they fire hundreds of times a minute. Rule: thresholds are in units of the user's own measured noise.
+29. **Scoring a filter across the next saccade.** The first real-data scores were wrong because the window ended after the eyes had already left.
+
+### Interaction
+
+30. **Snapping clicks to the nearest button.** In real window layouts it raises the hit rate of small targets from about 20 to 40% at typical gaze error, but the misses press a different button. Not shipped. Fine control by head turn gives the user the last word instead.
+31. **Loading all OpenVINO devices to see which exist.** That alone costs 350 MB. Rule: try the NPU and fall back.
+32. **Converting the whole frame to RGB to look for a lost face.** 17 ms of CPU per frame while nobody is there; shrinking first takes 2.7 ms.
+
+### Calibration
+
+33. **Static dots only.** Sixteen still dots give 133 px on later fixations; following one moving dot around the screen for 24 s gives 115, both together 102.
+34. **Plain Gauss-Newton for the fit.** One difficult person (camera far to the side, no vertical signal) ended with a cost 16 times worse than the starting values and an error of 9306 px. Rule: a step must improve the fit to be taken.
+35. **Tuning the fit on typical people only.** Medians hid that person completely; the mean showed it. Rule: always look at the worst case next to the median.
+36. **A personal correction in the network's embedding space**, ridge or RBF on the user's own calibration frames. Median 121 to 115 px and better for 11 of 16 people. Too little for a second model per user.
+
+### Found by replaying whole recordings and by review
+
+37. **Calling an eye closed at half its usual opening.** Looking at the bottom of the screen lowers the lids to exactly that, so the app thought one person had shut their eyes and paused itself. True closures go below 0.2. Rule: closed is below 0.4, and long natural closures are counted before a threshold is chosen.
+38. **Pausing after 1.2 s of closed eyes.** The longest natural closure in 83 minutes was 1.55 s. Now 2 s.
+39. **Reading the cursor before taking the lock.** The pointer thread moved it in between, and the app mistook its own movement for the real mouse in up to one look in ten.
+40. **Clicking where the cursor is when the lids close.** Right after a look the cursor is still gliding. The click belongs where it is heading.
+41. **Raising exceptions inside tkinter callbacks.** They are swallowed, and a fullscreen window without a cursor stays behind.
+42. **Editing the live calibration during a refresh.** Ignoring the dots took the error from 29 to 113 px, and it was saved. Rule: work on a copy and reject what does not fit.

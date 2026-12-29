@@ -16,7 +16,7 @@
 <div align="center">
   <h3 align="center">Iris</h3>
   <p align="center">
-    Hands-free computer control with eye gaze, blinks, winks and voice
+    Hands-free computer control with eye gaze, blinks and voice
     <br />
     <a href="https://github.com/teddycitrus/iris-application"><strong>Explore the docs &raquo;</strong></a>
     <br />
@@ -43,13 +43,19 @@
       <ul>
         <li><a href="#prerequisites">Prerequisites</a></li>
         <li><a href="#installation">Installation</a></li>
-        <li><a href="#hex-recommended-for-dictation">Hex (Recommended for Dictation)</a></li>
-        <li><a href="#vosk-speech-model-optional-fallback">VOSK Speech Model (Optional Fallback)</a></li>
-        <li><a href="#run">Run</a></li>
+        <li><a href="#dictation">Dictation</a></li>
       </ul>
     </li>
-    <li><a href="#usage">Usage</a></li>
-    <li><a href="#configuration">Configuration</a></li>
+    <li>
+      <a href="#usage">Usage</a>
+      <ul>
+        <li><a href="#controls">Controls</a></li>
+        <li><a href="#calibration">Calibration</a></li>
+        <li><a href="#getting-the-best-accuracy">Getting the Best Accuracy</a></li>
+        <li><a href="#run-at-login">Run at Login</a></li>
+      </ul>
+    </li>
+    <li><a href="#measured-results">Measured Results</a></li>
     <li><a href="#roadmap">Roadmap</a></li>
     <li><a href="#contributing">Contributing</a></li>
     <li><a href="#license">License</a></li>
@@ -61,20 +67,14 @@
 <!-- ABOUT THE PROJECT -->
 ## About The Project
 
-Iris is a Python accessibility tool that lets you control your computer without a mouse. With a standard webcam it tracks your gaze to move the cursor, turns blinks and winks into clicks, and starts speech-to-text when you hold your mouth open, all in real time with no OpenCV window. Dictation runs through [Hex](https://anoma.ly/hex) when it is installed and falls back to VOSK. Built at Hack The Valley X at UTSC, where it won the Future Impact category and placed 4th overall.
+Iris turns an ordinary webcam into an eye mouse for Windows. The cursor goes where you look, blinks click, and holding your mouth open starts dictation. Everything runs on the laptop. Built at Hack The Valley X at UTSC, where it won the Future Impact category and placed 4th overall.
 
-The gaze engine fuses head pose and iris position, both divided by the inter-eye width so the signal does not change with how close you sit. A One Euro Filter smooths it (steady when you hold still, responsive when you look quickly), a magnitude clamp stops a single bad frame from flinging the cursor, and the cursor freezes while both eyes are closed so blinking to click does not move your aim.
-
-Everything runs from a single `main.py`. The eye path is fully hands-free; hand gestures are optional extras that only act when your hands are visible.
-
-Key capabilities:
-
-* **Gaze cursor**: head and iris fusion with One Euro smoothing and an auto-captured neutral position
-* **Blink and wink actions**: double blink to left click, triple blink to right click, left wink for Alt+Tab, right wink at the top or bottom of the screen to scroll
-* **On-device dictation**: hold your mouth open for 1.5 s to start or stop recording; Hex (or VOSK as a fallback) transcribes it and the text is typed where your cursor is
-* **Input locking**: every input is locked while speech is transcribed and typed, so stray blinks cannot click
-* **Global hotkeys**: Ctrl+Alt+E pauses or resumes control and Ctrl+Alt+Q quits, from any window
-* **Optional hand gestures**: pinch to click and drag, thumb-index gap to set cursor speed, prayer hands to pause
+* **Gaze cursor**: a gaze network looks at a small strip around the eyes, and geometry turns it into a point on your screen, so moving your head does not move the cursor
+* **Per-user calibration**: 45 seconds of following dots fits a model of your eyes, camera and screen, then tests itself on dots it has not seen
+* **Steady cursor**: a fixation filter holds still while you look at something and jumps when you look away, instead of trailing behind
+* **Fine control**: a slight turn of the head nudges the cursor the last bit onto small targets
+* **Keeps learning**: every click with the real mouse corrects the calibration for how you sit now
+* **Light**: 30 frames per second on about a quarter of one CPU core on a laptop with an NPU
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -82,11 +82,12 @@ Key capabilities:
 
 | layer | tools |
 |---|---|
-| language | ![Python](https://img.shields.io/badge/Python_3.12-3776AB?style=flat-square&logo=python&logoColor=white) |
-| vision | ![MediaPipe](https://img.shields.io/badge/MediaPipe-0097A7?style=flat-square&logo=google&logoColor=white) ![OpenCV](https://img.shields.io/badge/OpenCV-27338e?style=flat-square&logo=opencv&logoColor=white) |
-| speech | ![Hex](https://img.shields.io/badge/Hex-111827?style=flat-square) ![VOSK](https://img.shields.io/badge/VOSK-FF6F00?style=flat-square) ![SoundDevice](https://img.shields.io/badge/SoundDevice-4CAF50?style=flat-square) |
-| input | ![PyAutoGUI](https://img.shields.io/badge/PyAutoGUI-3776AB?style=flat-square&logo=python&logoColor=white) ![keyboard](https://img.shields.io/badge/keyboard-1f2937?style=flat-square) |
-| math | ![NumPy](https://img.shields.io/badge/NumPy-013243?style=flat-square&logo=numpy&logoColor=white) ![SciPy](https://img.shields.io/badge/SciPy-8CAAE6?style=flat-square&logo=scipy&logoColor=white) |
+| language | ![Python](https://img.shields.io/badge/Python_3.10+-3776AB?style=flat-square&logo=python&logoColor=white) |
+| inference | ![OpenVINO](https://img.shields.io/badge/OpenVINO-0071C5?style=flat-square&logo=intel&logoColor=white) (NPU, GPU or CPU) |
+| models | ![MediaPipe](https://img.shields.io/badge/MediaPipe_face_landmarks-0097A7?style=flat-square&logo=google&logoColor=white) ![FAZE](https://img.shields.io/badge/FAZE_gaze_encoder-444444?style=flat-square) |
+| capture and math | ![OpenCV](https://img.shields.io/badge/OpenCV-27338e?style=flat-square&logo=opencv&logoColor=white) ![NumPy](https://img.shields.io/badge/NumPy-013243?style=flat-square&logo=numpy&logoColor=white) |
+| speech | ![Hex](https://img.shields.io/badge/Hex-111827?style=flat-square) ![VOSK](https://img.shields.io/badge/VOSK-FF6F00?style=flat-square) |
+| input | ![Win32](https://img.shields.io/badge/Win32_user32-0078D4?style=flat-square) |
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -95,85 +96,91 @@ Key capabilities:
 
 ```mermaid
 flowchart LR
-    user([User])
-    cam(["Webcam<br/><sub>640x480, DirectShow</sub>"])
-    mic(["Microphone<br/><sub>16 kHz mono</sub>"])
-    subgraph iris["main.py"]
-        mainloop["Main loop<br/><sub>capture, lock state, dispatch</sub>"]
-        face["Face Mesh<br/><sub>every frame, iris landmarks</sub>"]
-        hands["Hands<br/><sub>every 2nd frame, optional</sub>"]
-        gaze["GazeEstimator<br/><sub>head + iris, One Euro</sub>"]
-        detect["EAR / MAR detectors<br/><sub>blinks, winks, mouth hold</sub>"]
-        speech["Speech thread<br/><sub>Hex CLI or VOSK</sub>"]
-        q[("Text queue")]
+    cam(["Webcam<br/><sub>1280x720 NV12</sub>"])
+    subgraph vision["Per frame (tracker.py)"]
+        camera["Camera thread<br/><sub>newest frame, no repeats</sub>"]
+        face["Face landmarks<br/><sub>crop placed by the last frame</sub>"]
+        gaze["Gaze ray<br/><sub>eye strip + head pose</sub>"]
+        lids["Lids<br/><sub>openness, blink freeze</sub>"]
     end
-    hex(["Hex app<br/><sub>on-device transcription</sub>"])
-    hot["keyboard hotkeys<br/><sub>Ctrl+Alt+E / Q</sub>"]
-    os(["Windows<br/><sub>SetCursorPos, PyAutoGUI</sub>"])
-    toast(["win10toast<br/><sub>status toasts</sub>"])
+    subgraph control["Controller (app.py)"]
+        model["Screen model<br/><sub>ray meets screen plane</sub>"]
+        filter["Fixation filter<br/><sub>average + change test</sub>"]
+        nudge["Head nudge<br/><sub>20 px per degree</sub>"]
+        gestures["Gestures<br/><sub>blinks, winks, holds</sub>"]
+    end
+    pointer["Pointer thread<br/><sub>120 Hz glide</sub>"]
+    store[("calibration.json")]
+    speech["Speech thread<br/><sub>Hex or VOSK</sub>"]
+    win(["Windows<br/><sub>cursor, clicks, keys</sub>"])
 
-    user --> cam --> mainloop
-    user --> mic
-    mic --> hex
-    mic -.->|"VOSK fallback"| speech
-    mainloop --> face --> gaze
-    face --> detect
-    mainloop -.-> hands
-    gaze -->|"cursor target"| os
-    detect -->|"click, Alt+Tab, scroll"| os
-    hands -.->|"drag, speed, pause"|  mainloop
-    detect -->|"mouth hold: start / stop"| speech
-    speech <-->|"dictation start / stop --print"| hex
-    speech -->|"transcript"| q --> mainloop
-    mainloop -->|"typed text"| os
-    hot -.->|"pause, quit"|  mainloop
-    mainloop -.-> toast
+    cam --> camera --> face --> gaze -->|"ray + eye position"| model
+    face --> lids --> gestures
+    model -->|"px"| filter --> nudge --> pointer --> win
+    gestures -->|"click, scroll, Alt+Tab"| win
+    face -.->|"mouth held open"| speech -.->|"typed text"| win
+    store <-->|"fit, clicks"| model
+    win -.->|"real mouse clicks"| model
 ```
 
-Every frame the main loop applies these rules in order:
+What happens to every frame, in order:
 
-1. If the quit hotkey was pressed, exit and clean up.
-2. Mirror the frame, run Face Mesh, and run Hands on every 2nd frame when `HAND_TRACKING_ENABLED` is on.
-3. Compute the lock: inputs are locked while recording, while the last recording is still being transcribed, while typing, while transcribed text is queued, or while paused.
-4. Type any queued transcript one character at a time.
-5. Check for prayer hands and toggle pause (1 s cooldown). Pausing releases a held mouse button.
-6. If unlocked, apply hand gestures: right-hand gap sets speed, left-hand pinch drags. Eye tracking stops while dragging.
-7. Update the adaptive EAR baseline and check the mouth hold. This runs even while locked, so you can stop a recording.
-8. If unlocked, handle winks, move the gaze cursor, then count blinks into clicks.
+1. The camera thread keeps only the newest frame, in the camera's own NV12 layout. A repeated frame is dropped before any work is done.
+2. MediaPipe's landmark network runs on a crop placed by the previous frame. The face detector runs only when there is no such crop. After 2 s without a face Iris checks about 5 times a second.
+3. Head pose comes from 16 points on the eye corners and nose. Nothing else of the face is used for the cursor.
+4. Both eyes are warped to a 256x64 strip as seen from straight ahead at 60 cm. The gaze network reads the strip and its mirror image and the two are averaged.
+5. The gaze ray is intersected with the screen plane, using the twelve numbers calibration found for you.
+6. The fixation filter averages the current resting point (up to 75 samples). It restarts when recent samples disagree with older ones by more than chance, measured in units of your own noise, and at least two samples must agree.
+7. Half a second into a fixation, turning the head more than 1.5 degrees nudges the cursor. The gaze point is held until you look at least 220 px away or face forward again.
+8. The pointer thread glides the real cursor there at 120 Hz and sleeps while it rests.
 
 ```mermaid
 sequenceDiagram
     actor U as User
-    participant L as Main loop
-    participant S as Speech thread
-    participant H as Hex app
-    participant Q as Text queue
-    participant OS as Windows
-    U->>L: hold mouth open 1.5 s
-    L->>S: start thread, inputs locked
-    S->>H: hex dictation start
-    U->>H: speech from microphone
-    U->>L: hold mouth open 1.5 s again
-    L->>S: stop flag
-    S->>H: hex dictation stop --print
-    H-->>S: transcript on stdout
-    S->>Q: transcript
-    Q->>L: next frame picks it up
-    L->>OS: pyautogui.write per character
-    Note over U,OS: Text appears at the cursor, then inputs unlock
+    participant T as Tracker
+    participant C as Controller
+    participant P as Pointer
+    participant W as Windows
+    U->>T: looks at a button
+    T->>C: gaze rays, 30 per second
+    C->>C: two samples agree on a new resting point
+    C->>P: aim
+    P->>W: SetCursorPos at 120 Hz until it arrives
+    U->>T: turns the head slightly
+    C->>P: nudged point
+    U->>T: closes both eyes
+    T->>C: lids closed, gaze not trusted
+    C->>C: remember where the cursor was
+    U->>T: opens, closes, opens
+    C->>C: 0.35 s without a third blink
+    C->>P: jump back to the remembered spot
+    C->>W: left click
+    Note over U,W: The click lands where the user was looking before blinking
+```
+
+Calibration solves for physical quantities, not free regression weights:
+
+```mermaid
+flowchart LR
+    dots["13 dots"] --> rows["One robust row per dot<br/><sub>ray, eye position, target</sub>"]
+    head["Head circle<br/><sub>7 s, eyes on one dot</sub>"] --> rows
+    rows --> fit["Maximum a posteriori fit<br/><sub>eye axis, lens, tilt, offset, gain</sub>"]
+    fit --> check["5 unseen dots<br/><sub>error shown to the user</sub>"]
+    check -->|"good"| final["Refit on everything"]
+    check -->|"poor"| dots
+    clicks(["Real mouse clicks"]) -.-> final
+    refresh(["5 refresh dots"]) -.-> final
 ```
 
 Limits and guarantees:
 
-* Face, hand and speech models all run locally; Iris sends nothing over the network. Hex downloads its speech model on first run and checks for its own updates.
-* Speech backend at startup: Hex if `hex.exe` is found and `hex start` answers, otherwise VOSK. With Hex, the VOSK model is not loaded, so startup skips the 15 to 30 s load.
-* Each Hex command times out after 30 s (`HEX_TIMEOUT`); "no speech heard" types nothing.
-* The cursor does not move until the neutral gaze is captured from the first 20 eyes-open frames.
-* Gaze offset is clamped to 1.6 eye widths, and the cursor is frozen while both eyes are closed.
-* Clicks and winks share a 1.0 s cooldown; a blink sequence ends 1.25 s after the last blink; scrolling is limited to one step per 0.3 s.
-* Typing force-unlocks after 10 s if it gets stuck.
-* On exit Iris releases a held mouse button, types any remaining transcript, and unregisters the hotkeys.
-* Windows-specific pieces (SetCursorPos, DirectShow, win10toast, the launcher scripts) have fallbacks or are optional, but the app is built for Windows.
+* All processing is local. The only network access is the first run, which downloads the gaze network (25 MB, checked against a fixed SHA-256). Hex does its own updates.
+* No image is ever stored. `calibration.json` in `%LOCALAPPDATA%\iris` holds gaze rays, eye positions and screen points.
+* The downloaded weights are read by a parser that only accepts tensors, so the file cannot run code.
+* The cursor freezes during blinks, while no face is visible, and when you look more than 20% of the screen size past its edge.
+* Moving the real mouse takes over at once; gaze waits 1.5 s before it moves the cursor again.
+* While recording, transcribing or paused, gaze and blinks do nothing. A drag is let go first, also on exit.
+* At most the last 40 mouse clicks are kept for learning, and a click more than 350 px from the estimated gaze is ignored.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -182,153 +189,177 @@ Limits and guarantees:
 
 ### Prerequisites
 
-* A working webcam
-* Python 3.12. MediaPipe does not ship wheels for Python 3.13 or 3.14 yet. Your system default can stay newer; the steps below pin this project to 3.12 in a virtual environment.
+* Windows 10 or 11 and a webcam
+* Python 3.10 or newer (tested on 3.12 and 3.14)
+* An Intel NPU or GPU is used when present. On the CPU alone Iris reaches about 25 frames per second and uses about one and a half cores.
 
 ### Installation
 
-1. Clone the repo
-   ```sh
-   git clone https://github.com/teddycitrus/iris-application.git
-   cd iris-application
-   ```
+```sh
+git clone https://github.com/teddycitrus/iris-application.git
+cd iris-application
+py -m venv .venv
+.venv\Scripts\pip install -e .
+```
 
-2. Create a Python 3.12 virtual environment and install dependencies
-   ```sh
-   py -3.12 -m venv .venv
-   .venv\Scripts\activate
-   pip install "mediapipe==0.10.18" pyautogui scipy sounddevice vosk keyboard
-   ```
+The first start downloads the gaze network and compiles the models, which takes up to half a minute. Later starts take about 4 seconds.
 
-Notes on the pinned install:
+### Dictation
 
-* `mediapipe==0.10.18` is pinned because newer builds dropped the legacy `solutions` face-mesh API this project uses. It pulls in a compatible `numpy<2` and `opencv-contrib-python`.
-* Do not also install `opencv-python`. It conflicts with the `opencv-contrib-python` MediaPipe provides and breaks `cv2`.
-* `keyboard` is optional and only enables the global hotkeys. Without it the app still runs and prints a note.
-* `win10toast` is optional (`pip install win10toast`) and adds desktop toasts for pause, drag and recording state.
-
-### Hex (Recommended for Dictation)
-
-Install [Hex](https://anoma.ly/hex), a local voice dictation app, and Iris uses it automatically. From PowerShell:
+Install [Hex](https://anoma.ly/hex), a local dictation app, and Iris uses it automatically:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -Command "iwr https://anoma.ly/hex/install-windows.ps1 -OutFile install-windows.ps1; ./install-windows.ps1"
 ```
 
-Iris finds `hex.exe` through the `HEX_EXE` environment variable, then the install in `%APPDATA%\hex`, then `PATH`, and starts Hex if it is not running. Hex's own Ctrl+Space shortcut keeps working alongside Iris.
-
-### VOSK Speech Model (Optional Fallback)
-
-Without Hex, dictation needs a VOSK model folder named `vosk-model-en-us-0.22` in the project root. Without it everything else runs and speech reports as unavailable.
-
-Small model (about 40 MB, good for testing), from a Windows command prompt in the project folder:
-
-```sh
-curl -L -o vosk.zip https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip
-tar -xf vosk.zip
-ren vosk-model-small-en-us-0.15 vosk-model-en-us-0.22
-del vosk.zip
-```
-
-For full accuracy, download `vosk-model-en-us-0.22` from [alphacephei.com/vosk/models](https://alphacephei.com/vosk/models) and extract it into the project root (no rename needed). It takes 15 to 30 s to load at startup.
-
-### Run
-
-```sh
-python main.py
-```
-
-Iris connects to Hex or preloads the VOSK model, prints the control scheme, waits 3 seconds, then starts. A `[perf] ~NN FPS` line prints every 2 seconds so you can confirm the loop rate. Press `Ctrl+C` in the terminal to stop, or `Ctrl+Alt+Q` from anywhere if `keyboard` is installed.
+Without Hex, Iris falls back to VOSK if it is installed (`.venv\Scripts\pip install -e .[vosk]`) and a model from [alphacephei.com/vosk/models](https://alphacephei.com/vosk/models) is in a folder named `vosk-model-en-us-0.22` in the project root.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 <!-- USAGE -->
 ## Usage
 
-**Eye and voice controls**
+```sh
+.venv\Scripts\python main.py
+```
+
+The first run opens the calibration. After that Iris starts straight away with the saved one.
+
+| option | effect |
+|---|---|
+| `--calibrate` | calibrate again before starting |
+| `--click long` | left click with one long blink (0.4 to 1.0 s) instead of a double blink |
+| `--no-nudge` | ignore head turns |
+| `--no-speech` | leave dictation off |
+| `--camera N` | use another camera |
+| `--verbose` | print frame rate and CPU load every 5 s |
+
+### Controls
 
 | input | action |
 |---|---|
-| Eye gaze | Move cursor |
-| Double blink | Left click |
-| Triple blink | Right click |
+| Look | move the cursor |
+| Turn the head slightly | fine-tune the cursor |
+| Double blink | left click |
+| Triple blink | right click |
+| Four blinks | pick up to drag; a double blink drops |
 | Left wink | Alt+Tab |
-| Right wink (cursor in top or bottom 30%) | Scroll up or down |
-| Hold mouth open 1.5 s | Start speech recognition |
-| Hold mouth open 1.5 s again | Stop recording and type the transcript |
-| Ctrl+Alt+E | Pause or resume control (needs `keyboard`) |
-| Ctrl+Alt+Q | Quit (needs `keyboard`) |
+| Hold a right wink with the cursor in the top or bottom 30% | scroll up or down |
+| Close both eyes 2 s, until the first tone | pause or resume |
+| Close both eyes 4 s, until the second tone | refresh the calibration with 5 dots |
+| Hold the mouth open 1.5 s | start dictation; again to stop and type |
+| Ctrl+Alt+E, R, C, Q | pause, refresh, calibrate, quit |
 
-**Hand gestures** (when `HAND_TRACKING_ENABLED = True`)
+### Calibration
 
-| input | action |
-|---|---|
-| Prayer hands (palms together) | Pause or resume control |
-| Left hand pinch | Click and drag; eye tracking pauses while dragging |
-| Right hand thumb-index gap | Cursor speed (small gap is precise, large gap is fast) |
+Follow the dot with your eyes. When asked, keep looking at it and turn your head in a slow circle. At the end Iris shows five test dots, where it thought you were looking, and the average error. A poor result repeats by itself and says what is probably wrong.
 
-The console logs every detected action with a timestamp.
+Refresh whenever the cursor has drifted, for example after changing how you sit. Clicking things with the real mouse does the same job without being asked.
 
-**Run at login**
+### Getting the Best Accuracy
 
-The `scripts/` folder has launchers for an always-on setup:
+* Light your face from the front. In a dark room the camera drops to about 14 frames per second and the image is noisy.
+* Sit in front of the camera, 40 to 70 cm away.
+* Avoid reflections on glasses.
 
-* `scripts/run_iris.bat` runs the app with a visible console, using `.venv` and falling back to `py -3.12`.
-* `scripts/start_iris_hidden.vbs` runs it with no console. Put a shortcut to it in `shell:startup` (Win+R, type `shell:startup`) so Iris starts at login and Ctrl+Alt+E is always available.
+### Run at Login
+
+`scripts/run_iris.bat` starts Iris with a console. `scripts/start_iris_hidden.vbs` starts it without one; put a shortcut to it in `shell:startup` to have it at every login.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
-<!-- CONFIGURATION -->
-## Configuration
+<!-- MEASURED RESULTS -->
+## Measured Results
 
-All settings are constants near the top of `main.py`:
+**Accuracy.** Webcam recordings of 16 people that no part of Iris was trained on, replayed through the whole app: calibrate once, then look at known points for up to half an hour. Pixels on a 1920 px wide screen, median over people (mean in brackets).
 
-| constant | default | effect |
+| | distance from the point looked at | wander while resting | frames without any movement |
+|---|---|---|---|
+| Iris 2.0 | 666 (661) | 14 (15) | 9% |
+| Iris 3 | **102 (172)** | 27 (35) | 56% |
+
+Iris 2.0 looks steady because it hardly follows the eyes: while they covered the whole screen, its cursor covered 31 px. On a 14 inch laptop 102 px is about 1.6 cm, or 1.8 degrees, which is what published webcam eye trackers reach. The best person averaged 48 px and 9 of 16 stayed at or below 106. Two did badly: one whose camera sat far off to the side (782) and one who changed posture right after calibrating (402).
+
+| learning from the real mouse, last recording | median offset |
+|---|---|
+| no clicks | 103 |
+| 4 clicks | 85 |
+| 13 clicks | 85 (mean 176 to 137) |
+
+**Filter.** The same recorded gaze through each smoother this project has used:
+
+| filter | jitter, px | movement per frame, px | false hops per minute | delay, median and 90th percentile |
+|---|---|---|---|---|
+| none | 62 | 35 | 526 | 0, 33 ms |
+| average + 48 px deadzone (2025) | 38 | 4.1 | 131 | 363, 687 ms |
+| One Euro (Iris 2.0) | 60 | 25 | 303 | 0, 35 ms |
+| One Euro + 30 px deadzone | 39 | 5.5 | 76 | 95, 201 ms |
+| fixation filter (Iris 3) | **20** | **3.2** | **14** | 33, 232 ms |
+
+**Clicks.** Ordinary viewing, nobody trying to click:
+
+| | false clicks per hour | wait after the last blink |
 |---|---|---|
-| `ONE_EURO_MIN_CUTOFF` | `0.4` | Lower is steadier when holding still; try `0.25` if it is still twitchy |
-| `ONE_EURO_BETA` | `0.06` | Raise if the cursor lags behind fast looks |
-| `GAZE_SENSITIVITY_X` / `_Y` | `2.0` | Cursor travel per unit of gaze; raise to reach the edges with less movement |
-| `GAZE_INVERT_X` / `_Y` | `False` | Flip if the cursor moves the wrong way |
-| `GAZE_NEUTRAL_ADAPT` | `0.0` | Set around `0.003` to slowly re-center the neutral position |
-| `HAND_TRACKING_ENABLED` | `True` | `False` disables all hand gestures and gives Face Mesh the full frame rate |
-| `MOUTH_HOLD_TIME` | `1.5` | Seconds the mouth must stay open to toggle speech |
-| `SPEECH_BACKEND` | `"auto"` | `"auto"` uses Hex when installed and falls back to VOSK; `"hex"` or `"vosk"` forces one |
-| `HEX_TIMEOUT` | `30` | Seconds to wait for each Hex command |
-| `TOGGLE_HOTKEY` / `QUIT_HOTKEY` | `ctrl+alt+e` / `ctrl+alt+q` | Global hotkeys |
+| Iris 2.0 | 127 | 1.25 s |
+| double blink | 19 | 0.35 s |
+| `--click long` | 0 (none in 62 minutes) | none |
+
+**Cost.** Intel Core Ultra 7 258V, 1280x720, face in view. The webcam driver adds 5 to 8% of a core.
+
+| | frames per second | share of one core | memory |
+|---|---|---|---|
+| Iris 2.0, vision only | 22 | 101% | 229 MB |
+| Iris 3 on the NPU | 30 | **22%** | 159 MB |
+| Iris 3 on the GPU | 30 | 36% | 405 MB |
+| Iris 3 on the CPU | 26 | 139% | 177 MB |
+
+| stage, NPU | time per frame | CPU time |
+|---|---|---|
+| face landmarks | 5.0 ms | 2.3 ms |
+| head pose, eye strip, gaze (two passes) | 5.5 ms | 2.6 ms |
+| lids, screen model, filter | 0.2 ms | 0.3 ms |
+| looking for a lost face | 3.6 ms | 2.7 ms |
+
+Reproduce with `python -m bench.replay osf.zip` (the script names the 2 GB download) and `python -m bench.speed`.
+
+What these numbers do not cover: nobody has yet measured how much the head nudge helps with Iris itself. In the recordings it changes nothing when people do not use it (100 against 102 px), and published tests of the idea raised hits within 15 px from 35% to 91%.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 <!-- ROADMAP -->
 ## Roadmap
 
-- [x] Distance-invariant head and iris gaze with One Euro smoothing and blink freeze
-- [x] Adaptive EAR baseline so blink and wink thresholds adjust at runtime
-- [x] Input locking during transcription and typing
-- [x] Global pause and quit hotkeys
-- [ ] Per-user calibration flow to tune gaze range and sensitivity for different faces and lighting
-- [ ] macOS and Linux support by replacing the Windows-only notification and cursor calls
+- [x] Per-user calibration with a measured error
+- [x] Head movement compensation
+- [x] Runs on current Python versions without MediaPipe's runtime
+- [ ] macOS and Linux input backends
 
-See the [open issues](https://github.com/teddycitrus/iris-application/issues) for a full list of proposed features and known bugs.
+See the [open issues](https://github.com/teddycitrus/iris-application/issues) for proposed features and known bugs.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 <!-- CONTRIBUTING -->
 ## Contributing
 
-Contributions are welcome. If you have a suggestion, please fork the repo and open a pull request, or file an issue with the `enhancement` label.
-
-1. Fork the project
-2. Create your feature branch (`git checkout -b feature/my-feature`)
-3. Commit your changes (`git commit -m 'Add my feature'`)
-4. Push to the branch (`git push origin feature/my-feature`)
-5. Open a pull request
+1. Fork the project and create a branch
+2. Read `MISTAKES.md`, which lists what has already been tried and why it lost
+3. Run `python -m pytest`; for changes to the gaze path also run `python -m bench.replay`
+4. Open a pull request
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 <!-- LICENSE -->
 ## License
 
-Released into the public domain under The Unlicense. See `LICENSE.txt` for more information.
+Distributed under the MIT License. See `LICENSE` for more information.
+
+The models are separate works with their own terms:
+
+| model | source | terms |
+|---|---|---|
+| `face_detector.tflite`, `face_landmarks_detector.tflite` | MediaPipe | Apache 2.0 |
+| gaze encoder, downloaded on first run | [FAZE](https://github.com/NVlabs/few_shot_gaze) | NVIDIA Source Code License: research and evaluation only, no commercial use |
+| `gaze_head.npz`, trained for Iris on [MPIIFaceGaze](https://www.perceptualui.org/research/datasets/MPIIFaceGaze/) | this repository | CC BY-NC-SA 4.0, like the data |
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -345,10 +376,10 @@ Project Link: [https://github.com/teddycitrus/iris-application](https://github.c
 ## Acknowledgments
 
 * [Hack The Valley X](https://hackthevalley.io/) for hosting and the Future Impact award
-* [MediaPipe Face Mesh](https://ai.google.dev/edge/mediapipe/solutions/guide) for landmark detection
-* [Hex](https://anoma.ly/hex) for on-device dictation
-* [VOSK](https://alphacephei.com/vosk/) for offline speech recognition
-* [One Euro Filter](http://cristal.univ-lille.fr/~casiez/1euro/) for the smoothing algorithm
+* Park et al., [Few-Shot Adaptive Gaze Estimation](https://arxiv.org/abs/1905.01941) (ICCV 2019), for the gaze encoder
+* Zhang et al., [MPIIFaceGaze](https://www.perceptualui.org/research/datasets/MPIIFaceGaze/), and Saxena et al., [OSF qh8kx](https://osf.io/qh8kx), for the data behind every number above
+* [MediaPipe](https://ai.google.dev/edge/mediapipe/solutions/guide) for face landmarks
+* [Hex](https://anoma.ly/hex) and [VOSK](https://alphacephei.com/vosk/) for offline speech
 * [Img Shields](https://shields.io) for badges
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
@@ -363,4 +394,4 @@ Project Link: [https://github.com/teddycitrus/iris-application](https://github.c
 [issues-shield]: https://img.shields.io/github/issues/teddycitrus/iris-application.svg?style=for-the-badge
 [issues-url]: https://github.com/teddycitrus/iris-application/issues
 [license-shield]: https://img.shields.io/github/license/teddycitrus/iris-application.svg?style=for-the-badge
-[license-url]: https://github.com/teddycitrus/iris-application/blob/main/LICENSE.txt
+[license-url]: https://github.com/teddycitrus/iris-application/blob/main/LICENSE

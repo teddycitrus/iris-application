@@ -1,0 +1,30 @@
+[project]
+name = "iris"
+version = "3.0.0"
+description = "Hands-free computer control with eye gaze, blinks and voice"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+authors = [{ name = "teddycitrus" }]
+dependencies = ["numpy>=1.26", "opencv-python>=4.9", "openvino>=2024.4"]
+
+[project.optional-dependencies]
+vosk = ["vosk", "sounddevice"]
+dev = ["pytest"]
+
+[project.scripts]
+iris = "iris.app:main"
+
+[build-system]
+requires = ["setuptools>=70"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["iris"]
+
+[tool.setuptools.package-data]
+iris = ["models/*"]
+
+[tool.pytest.ini_options]
+pythonpath = [".", "tests"]
+testpaths = ["tests"]
