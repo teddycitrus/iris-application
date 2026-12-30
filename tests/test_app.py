@@ -190,6 +190,52 @@ def test_mouth_starts_and_stops_dictation_and_locks_the_rest():
     assert r.do().made("type") == [("type", "caf\u00e9 ")]
 
 
+class FakeHex:
+    """Answers like hex.exe. `state` is what it is doing."""
+
+    def __init__(self, state="idle"):
+        self.state, self.calls = state, []
+
+    def __call__(self, *args):
+        self.calls.append(args)
+        if args[0] == "status":
+            out = '{"capture": {"state": "%s"}}' % self.state
+        else:
+            self.state, out = ("recording", "") if args[1] == "start" else ("idle", "hello")
+        return type("Result", (), {"returncode": 0, "stdout": out, "stderr": ""})()
+
+
+def hex_speech(monkeypatch, state="idle"):
+    from iris import speech
+    monkeypatch.setattr(speech, "CHECK", 0.1)
+    s = speech.Speech(backend="none", log=lambda m: None)
+    s.name, s._hex, s._run_hex = "Hex", "hex", FakeHex(state)
+    return s
+
+
+def test_dictation_ended_in_hex_frees_the_cursor(monkeypatch):
+    s = hex_speech(monkeypatch)
+    assert s.toggle()
+    time.sleep(0.3)
+    assert s.busy
+    s._run_hex.state = "idle"               # cancelled with Hex's own shortcut
+    s._thread.join(2)
+    assert not s.busy and s.texts.empty()
+
+
+def test_dictation_still_types_and_never_takes_over_a_running_one(monkeypatch):
+    s = hex_speech(monkeypatch)
+    s.toggle()
+    time.sleep(0.3)
+    s.toggle()
+    s._thread.join(2)
+    assert s.texts.get(timeout=1) == "hello"
+    other = hex_speech(monkeypatch, "recording")
+    other.toggle()
+    other._thread.join(2)
+    assert not other.busy and all(c[0] == "status" for c in other._run_hex.calls)
+
+
 def test_losing_the_face_or_looking_away_freezes_the_cursor():
     r = Rig().do((500, 500), 1)
     at = r.desk.at

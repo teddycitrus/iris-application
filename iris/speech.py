@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 TIMEOUT = 30            # seconds to wait for Hex to start or return a transcript
+CHECK = 1.0             # seconds between looks at whether Hex is still recording
 VOSK_FOLDER = Path(__file__).resolve().parent.parent / "vosk-model-en-us-0.22"
 VOSK_RATE = 16000
 
@@ -106,14 +107,31 @@ class Speech:
         except Exception as e:      # vosk raises a bare Exception for a broken model folder
             self.log(f"VOSK could not load its model: {e}")
 
+    def _hex_records(self):
+        """Whether Hex is recording. None when it does not say."""
+        try:
+            return json.loads(self._run_hex("status", "--json").stdout)["capture"]["state"] == "recording"
+        except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
+            return None
+
     def _record_hex(self):
         try:
+            if self._hex_records():
+                self.log("Hex is already recording; left alone")
+                return
             result = self._run_hex("dictation", "start")
             if result.returncode != 0:
                 self.log(f"Hex could not start dictation: {(result.stderr or result.stdout).strip()}")
                 return
+            checked = time.monotonic()
             while self.recording:
                 time.sleep(0.05)
+                if time.monotonic() - checked > CHECK:
+                    # Its own shortcut can end or cancel the recording. Waiting on would freeze the cursor.
+                    if self._hex_records() is False:
+                        self.log("The recording was ended in Hex")
+                        return
+                    checked = time.monotonic()
             # --print waits for the transcript and prints it instead of pasting; exit 4 means no speech.
             result = self._run_hex("dictation", "stop", "--print")
             text = result.stdout.strip()
