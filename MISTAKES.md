@@ -82,3 +82,10 @@ Read this before changing anything in the gaze stack. Each entry says what was t
 45. **Assuming the second network needs the whole face.** Cut down to brows and nose it was much worse at first (7.2 against 3.4 deg), but after training it beat the eye network on unseen people (120 against 133 px).
 46. **Learning from every blink click.** Those clicks sit where the estimate already was and only confirm its error. A click on a spot the user nudged the cursor to is as good as a mouse click.
 47. **Deleting the lab after the first round.** Recreating data, environment and caches cost an hour.
+
+## First use by a real person (Dec 30 2026)
+
+48. **Steering with the head, even for the last bit.** The head nudge was on by default. The user's verdict: the face can point anywhere, only the eyes count. Replayed without it the error is the same (102 px). Rule: the head pose may cancel head movement and never move the cursor, unless asked for with `--nudge`.
+49. **Testing only on people who sit still.** With the eyes on one dot and the head turning by up to 35 degrees the estimate moved 240 px on average, 398 when the fit had not seen the head circle. No recording had shown it. Rule: every change is also scored with the head turned, after calibrating with it straight.
+50. **Curved head terms in the screen model** (yaw squared, pitch squared, yaw times pitch). They helped on the one calibration that suggested them (282 to 221 px, leave-one-out) and did nothing for three other people (3.10 to 3.09 deg). The error comes from the networks, not from the formula.
+51. **Giving the nose network half the vote without looking at turned heads.** Alone it is the worse one there (4.40 against 3.64 deg for the eyes, three unseen people) and the better one on people who sit still (mean 121 against 135 px). Taking it out costs the still ones more than it gives the others, so it can only go when a second network that sees the eyes alone replaces it.

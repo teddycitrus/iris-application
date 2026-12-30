@@ -50,12 +50,12 @@ class FakeSpeech:
 class Rig:
     """The controller with a person who does exactly what the test says."""
 
-    def __init__(self, click="double"):
+    def __init__(self, click="double", nudge=False):
         self.model = ScreenModel(PX, CM)
         self.model.params = PERSON.copy()
         self.desk, self.speech, self.t = FakeDesktop(), FakeSpeech(), 0.0
         self.pointer = FakePointer(self.desk)
-        self.control = Controller(self.model, self.pointer, self.speech, out=self.desk, click=click)
+        self.control = Controller(self.model, self.pointer, self.speech, out=self.desk, click=click, nudge=nudge)
 
     def do(self, at=(960, 600), seconds=0.5, closed=(False, False), mouth=0.0, face=True, head=(0, 0)):
         o = np.array([0, -8, 52.0, *head])
@@ -154,8 +154,15 @@ def test_eyes_closed_while_dictating_does_nothing_and_one_lost_frame_does_not_st
     assert r.speech.recording and not r.control.paused and r.control.wants is None
 
 
+def test_turning_the_head_does_not_move_the_cursor():
+    r = Rig().do((900, 600), 1.5)
+    for head in ((12, 0), (-12, 8), (0, -15), (25, 10)):
+        r.do((900, 600), 1.5, head=head)
+        assert np.linalg.norm(np.subtract(r.desk.at, (900, 600))) < 10
+
+
 def test_coming_back_with_the_head_turned_does_not_nudge():
-    r = Rig().do((900, 600), 2).do(seconds=5, face=False).do((900, 600), 2, head=(8, 4))
+    r = Rig(nudge=True).do((900, 600), 2).do(seconds=5, face=False).do((900, 600), 2, head=(8, 4))
     assert np.linalg.norm(np.subtract(r.desk.at, (900, 600))) < 10
 
 
@@ -191,8 +198,8 @@ def test_losing_the_face_or_looking_away_freezes_the_cursor():
     assert r.pointer.rested and r.desk.at == at
 
 
-def test_a_slight_head_turn_fine_tunes_the_cursor():
-    r = Rig().do((900, 600), 1.5)
+def test_with_nudge_on_a_slight_head_turn_fine_tunes_the_cursor():
+    r = Rig(nudge=True).do((900, 600), 1.5)
     start = np.array(r.desk.at)
     r.do((900, 600), 1, head=(1.2, 0.5))            # natural sway
     assert np.linalg.norm(r.desk.at - start) < 6
@@ -206,7 +213,7 @@ def test_a_slight_head_turn_fine_tunes_the_cursor():
 
 
 def test_clicking_a_nudged_spot_teaches_and_a_plain_blink_click_does_not():
-    r = Rig()
+    r = Rig(nudge=True)
     r.model.params[5] += 1.5                        # the calibration has drifted by 96 px
     r.do((900, 600), 1.5).blinks(2, at=(900, 600))
     assert len(r.made("click")) == 1 and r.control.learned == 0
@@ -223,7 +230,7 @@ def test_clicking_a_nudged_spot_teaches_and_a_plain_blink_click_does_not():
 
 
 def test_head_turning_along_with_a_look_does_not_nudge():
-    r = Rig().do((300, 600), 1.5)
+    r = Rig(nudge=True).do((300, 600), 1.5)
     for i in range(12):
         r.do((1600, 600), 1 / 30, head=(i, 0))
     r.do((1600, 600), 1.5, head=(12, 0))

@@ -38,7 +38,7 @@ def log(message):
 class Controller:
     """Decides what each gaze sample does. Holds no camera, window or network."""
 
-    def __init__(self, model, pointer, speech=None, out=desktop, click="double", nudge=True):
+    def __init__(self, model, pointer, speech=None, out=desktop, click="double", nudge=False):
         self.model, self.pointer, self.speech, self.out = model, pointer, speech, out
         self.click_style = click
         self.filter = FixationFilter(model.noise_px)
@@ -275,7 +275,7 @@ def run(args):
 
 def loop(tracker, model, speech, px, cm, args):
     pointer = Pointer(px).start()
-    control = Controller(model, pointer, speech, click=args.click, nudge=not args.no_nudge)
+    control = Controller(model, pointer, speech, click=args.click, nudge=args.nudge)
     quit_now = []
     keys = desktop.Hotkeys({
         PAUSE: control.request_pause,
@@ -328,7 +328,7 @@ def main(argv=None):
     p.add_argument("--camera", type=int, default=0, help="camera number")
     p.add_argument("--click", choices=("double", "long"), default="double",
                    help="left click with a double blink or with one long blink")
-    p.add_argument("--no-nudge", action="store_true", help="do not fine-tune the cursor with the head")
+    p.add_argument("--nudge", action="store_true", help="fine-tune the resting cursor by turning the head")
     p.add_argument("--no-speech", action="store_true", help="do not start dictation")
     p.add_argument("--verbose", action="store_true", help="print frame rate and CPU load every 5 s")
     args = p.parse_args(argv)

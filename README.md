@@ -69,11 +69,10 @@
 
 Iris turns an ordinary webcam into an eye mouse for Windows. The cursor goes where you look, blinks click, and holding your mouth open starts dictation. Everything runs on the laptop. Built at Hack The Valley X at UTSC, where it won the Future Impact category and placed 4th overall.
 
-* **Gaze cursor**: two small networks, one looking at the eyes and one from the brows to the nose, give a gaze ray, and geometry turns it into a point on your screen, so moving your head does not move the cursor
+* **Gaze cursor**: two small networks, one looking at the eyes and one from the brows to the nose, give a gaze ray, and geometry turns it into a point on your screen. The head pose is only used to cancel head movement out
 * **Per-user calibration**: 45 seconds of following dots fits a model of your eyes, camera and screen, then tests itself on dots it has not seen
 * **Steady cursor**: a fixation filter holds still while you look at something and jumps when you look away, instead of trailing behind
-* **Fine control**: a slight turn of the head nudges the cursor the last bit onto small targets
-* **Keeps learning**: every click with the real mouse, and every blink click on a spot you nudged the cursor to, corrects the calibration for how you sit now
+* **Keeps learning**: every click with the real mouse corrects the calibration for how you sit now
 * **Light**: 30 frames per second on about a quarter of one CPU core on a laptop with an NPU
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
@@ -106,7 +105,6 @@ flowchart LR
     subgraph control["Controller (app.py)"]
         model["Screen model<br/><sub>ray meets screen plane</sub>"]
         filter["Fixation filter<br/><sub>average + change test</sub>"]
-        nudge["Head nudge<br/><sub>20 px per degree</sub>"]
         gestures["Gestures<br/><sub>blinks, winks, holds</sub>"]
     end
     pointer["Pointer thread<br/><sub>120 Hz glide</sub>"]
@@ -116,12 +114,11 @@ flowchart LR
 
     cam --> camera --> face --> gaze -->|"ray + eye position"| model
     face --> lids --> gestures
-    model -->|"px"| filter --> nudge --> pointer --> win
+    model -->|"px"| filter --> pointer --> win
     gestures -->|"click, scroll, Alt+Tab"| win
     face -.->|"mouth held open"| speech -.->|"typed text"| win
     store <-->|"fit, clicks"| model
     win -.->|"real mouse clicks"| model
-    nudge -.->|"clicks on nudged spots"| model
 ```
 
 What happens to every frame, in order:
@@ -132,8 +129,7 @@ What happens to every frame, in order:
 4. Two views are cut out as seen from straight ahead at 60 cm: a 256x64 strip with both eyes, and 224x160 from the brows to the tip of the nose. One network reads each view and its mirror image, and the two gaze directions are averaged. Without an NPU or GPU only the eye network runs.
 5. The gaze ray is intersected with the screen plane, using the twelve numbers calibration found for you.
 6. The fixation filter averages the current resting point (up to 75 samples). It restarts when recent samples disagree with older ones by more than chance, measured in units of your own noise, and at least two samples must agree.
-7. Half a second into a fixation, turning the head more than 1.5 degrees nudges the cursor. The gaze point is held until you look at least 220 px away or face forward again.
-8. The pointer thread glides the real cursor there at 120 Hz and sleeps while it rests.
+7. The pointer thread glides the real cursor there at 120 Hz and sleeps while it rests.
 
 ```mermaid
 sequenceDiagram
@@ -147,8 +143,6 @@ sequenceDiagram
     C->>C: two samples agree on a new resting point
     C->>P: aim
     P->>W: SetCursorPos at 120 Hz until it arrives
-    U->>T: turns the head slightly
-    C->>P: nudged point
     U->>T: closes both eyes
     T->>C: lids closed, gaze not trusted
     C->>C: remember where the cursor was
@@ -169,7 +163,7 @@ flowchart LR
     fit --> check["5 unseen dots<br/><sub>error shown to the user</sub>"]
     check -->|"good"| final["Refit on everything"]
     check -->|"poor"| dots
-    clicks(["Mouse clicks and<br/>nudged blink clicks"]) -.-> final
+    clicks(["Mouse clicks"]) -.-> final
     refresh(["5 refresh dots"]) -.-> final
 ```
 
@@ -229,7 +223,7 @@ The first run opens the calibration. After that Iris starts straight away with t
 |---|---|
 | `--calibrate` | calibrate again before starting |
 | `--click long` | left click with one long blink (0.4 to 1.0 s) instead of a double blink |
-| `--no-nudge` | ignore head turns |
+| `--nudge` | fine-tune the resting cursor by turning the head: 20 px per degree past the first 1.5. Blink clicks on such spots then teach the calibration too |
 | `--no-speech` | leave dictation off |
 | `--camera N` | use another camera |
 | `--verbose` | print frame rate and CPU load every 5 s |
@@ -239,7 +233,6 @@ The first run opens the calibration. After that Iris starts straight away with t
 | input | action |
 |---|---|
 | Look | move the cursor |
-| Turn the head slightly | fine-tune the cursor |
 | Double blink | left click |
 | Triple blink | right click |
 | Four blinks | pick up to drag; a double blink drops |
@@ -254,7 +247,7 @@ The first run opens the calibration. After that Iris starts straight away with t
 
 Follow the dot with your eyes. When asked, keep looking at it and turn your head in a slow circle. At the end Iris shows five test dots, where it thought you were looking, and the average error. A poor result repeats by itself and says what is probably wrong.
 
-Refresh whenever the cursor has drifted, for example after changing how you sit. Clicking things with the real mouse, or nudging the cursor onto something before a blink click, does the same job without being asked. A blink click without a nudge teaches nothing, because it would only confirm its own error.
+Refresh whenever the cursor has drifted, for example after changing how you sit. Clicking things with the real mouse does the same job without being asked. A blink click teaches nothing, because it would only confirm its own error.
 
 ### Getting the Best Accuracy
 
@@ -276,7 +269,7 @@ Refresh whenever the cursor has drifted, for example after changing how you sit.
 | | distance from the point looked at | worst person | wander while resting | frames without any movement |
 |---|---|---|---|---|
 | Iris 2.0 | 666 (661) | 680 | 14 (15) | 9% |
-| Iris 3 | **102 (115)** | 282 | 29 (33) | 57% |
+| Iris 3 | **102 (115)** | 282 | 29 (33) | 59% |
 
 Iris 2.0 looks steady because it hardly follows the eyes: while they covered the whole screen, its cursor covered 31 px. On a 14 inch laptop 102 px is about 1.6 cm, or 1.8 degrees. The best person averaged 37 px. The worst sat far to the side of the camera.
 
@@ -284,8 +277,8 @@ What is left is mostly drift: people shift in their seats after calibrating. Lea
 
 | clicks learned from | median (mean) |
 |---|---|
-| none | 91 (102) |
-| 4 | 76 (84) |
+| none | 94 (103) |
+| 4 | 78 (84) |
 | 13 | **69 (75)** |
 
 **Filter.** The same recorded gaze through each smoother this project has used:
@@ -324,7 +317,7 @@ What is left is mostly drift: people shift in their seats after calibrating. Lea
 
 Reproduce with `python -m bench.replay osf.zip` (the script names the 2 GB download) and `python -m bench.speed --app`.
 
-What these numbers do not cover: nobody has yet measured how much the head nudge helps with Iris itself. In the recordings it changes nothing when people do not use it (100 against 102 px), and published tests of the idea raised hits within 15 px from 35% to 91%.
+What these numbers do not cover: the 16 people hardly turned their heads. In the first calibration of a real user, who kept looking at one dot while turning the head by up to 35 degrees, the estimate moved by 240 px on average.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
