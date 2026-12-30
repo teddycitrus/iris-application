@@ -31,6 +31,7 @@ class FixationFilter:
     SETTLED = 15        # samples after which a fixation counts as settled
     BAND = 0.30         # once settled, wander smaller than this share of the noise is not shown
     GAP = 0.5           # seconds without samples after which the past is dropped
+    STARE = 60          # samples into a fixation after which the point no longer sinks: lids droop, eyes do not
 
     def __init__(self, noise=(50.0, 50.0), jump=24.0):
         self.base = np.asarray(noise, float)
@@ -43,6 +44,7 @@ class FixationFilter:
         self.t = None
         self.saccade = False        # True on the frame where a new fixation was accepted
         self.point = None
+        self.age = 0                # samples in the current fixation
 
     def __call__(self, z, t):
         z = np.asarray(z, float)
@@ -53,9 +55,11 @@ class FixationFilter:
         n = len(self.buf)
         k = self._changed(n)
         self.saccade = k > 0
+        self.age += 1
         if k:
             self.buf = self.buf[-k:]
-            n = k
+            n = self.age = k
+        before = self.point
         w = np.arange(1.0, n + 1)       # newer samples count more: the first may be mid-flight
         mean = w @ self.buf / w.sum()
         if n <= self.SETTLED:
@@ -68,6 +72,8 @@ class FixationFilter:
             band = self.BAND * self.base.mean()
             if size > band:
                 self.point = self.point + pull * (1 - band / size)
+        if self.age > self.STARE and before is not None:
+            self.point = np.array([self.point[0], min(self.point[1], before[1])])
         return self.point.copy()
 
     def _changed(self, n):

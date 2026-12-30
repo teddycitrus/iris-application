@@ -16,7 +16,7 @@ import numpy as np
 
 from .runtime import data_dir
 
-VERSION = 3             # raise when the gaze networks or the parameters change: old fits are then wrong
+VERSION = 4             # raise when the gaze networks or the parameters change: old fits are then wrong
 #          eye axis    lens   tilt        offset cm   gain        size    head turn
 NAMES = ("kx", "ky", "lens", "ax", "ay", "ox", "oy", "gx", "gy", "size", "hx", "hy")
 SPREAD = np.array([0.05, 0.05, 0.25, 0.20, 0.05, 3.0, 3.0, 0.12, 0.12, 0.05, 0.20, 0.20])
@@ -102,6 +102,7 @@ class ScreenModel:
         self.error_px = None
         self.eyes_open = None   # usual lid gap of each eye, cm
         self.distance = None
+        self.network = None     # which gaze network the samples came from
 
     def to_cm(self, px):
         px = np.atleast_2d(np.asarray(px, float))
@@ -147,7 +148,7 @@ class ScreenModel:
             "facing": self.facing.tolist(),
             "noise_px": np.asarray(self.noise_px).tolist(), "error_px": self.error_px,
             "eyes_open": None if self.eyes_open is None else np.asarray(self.eyes_open).tolist(),
-            "distance": self.distance, "samples": pack(self.samples), "clicks": pack(self.clicks),
+            "distance": self.distance, "network": self.network, "samples": pack(self.samples), "clicks": pack(self.clicks),
         }
         path = path or default_path()
         tmp = path.with_suffix(".tmp")
@@ -155,18 +156,18 @@ class ScreenModel:
         tmp.replace(path)
 
     @classmethod
-    def load(cls, screen_px, path=None):
-        """The saved model, or None when there is none for this screen."""
+    def load(cls, screen_px, path=None, network=None):
+        """The saved model, or None when there is none for this screen and gaze network."""
         path = path or default_path()
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-            if data["version"] != VERSION or data["px"] != [float(v) for v in screen_px]:
+            if data["version"] != VERSION or data["px"] != [float(v) for v in screen_px] or data["network"] != network:
                 return None
             m = cls(data["px"], data["cm"])
             unpack = lambda rows: [(np.array(d), np.array(o), np.array(t), n) for d, o, t, n in rows]
             m.params, m.facing = np.array(data["params"]), np.array(data["facing"])
             m.noise_px = np.array(data["noise_px"])
-            m.error_px, m.distance = data["error_px"], data["distance"]
+            m.error_px, m.distance, m.network = data["error_px"], data["distance"], network
             m.eyes_open = None if data["eyes_open"] is None else np.array(data["eyes_open"])
             m.samples, m.clicks = unpack(data["samples"]), unpack(data["clicks"])
             return m

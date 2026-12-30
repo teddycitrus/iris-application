@@ -1,11 +1,16 @@
-"""Gaze ray and eye state from one frame, using only the eyes and the nose."""
+"""Gaze ray and eye state from one frame. Only pictures of the eyes decide the direction.
 
+Each eye is cut out on its own, so a turned head hides at most one of them and never puts the
+nose in its place. The head pose serves to cut the pictures and to cancel head movement out.
+"""
+
+import zlib
 from collections import namedtuple
 
 import cv2
 import numpy as np
 
-from .runtime import MODELS, load
+from .runtime import MODELS, data_dir, load
 
 # Resting-face positions in cm (x image right, y down, z away from the camera) of points
 # that do not move with expression, from MediaPipe's canonical face model.
@@ -25,12 +30,14 @@ LIDS = (((160, 159, 158), (144, 145, 153)), ((385, 386, 387), (380, 374, 373)))
 
 FOCAL = 1.39                # focal length over image height; calibration absorbs the error
 
-# Both networks look through a virtual camera that faces its target straight on, level with the
-# head, from 60 cm: (target on the head model, focal length, size)
+# The networks look through a virtual camera that faces its target straight on, level with the
+# head, from 60 cm: (focal length, size)
 DISTANCE = 60.0
-EYES = (EYE_CENTER, 1300.0, (256, 64))                              # only the eyes
-NOSE = (np.array([0.0, -1.3, -4.0]), 960.0, (224, 160))             # brows to nose tip
-SHARE = 0.5                 # weight of the second network in the average
+EYE = (1920.0, (160, 96))       # 5 x 3 cm around one eye
+STRIP = (1300.0, (256, 64))     # both eyes, 12 x 3 cm
+CORNERS = ((33, 133), (362, 263))                       # landmarks: the user's right eye, left eye
+CENTERS = (MODEL[:2].mean(0), MODEL[2:4].mean(0))       # the same two eyes on the head model
+SHARE = 0.4                     # weight of the strip network in the average
 
 # direction: unit gaze vector; pose: point between the eyes in cm, then head yaw to the user's
 # right and pitch down in degrees; openness: lid gap of the user's right and left eye, cm;
@@ -81,11 +88,17 @@ def to_camera(angles, turn):
 
 
 class GazeEstimator:
-    def __init__(self, device="AUTO"):
-        self.eyes = load(MODELS / "gaze_eyes.xml", device)
-        self.device = self.eyes.device
+    """`personal`: prefer a network trained on this user, `gaze_eye.xml` in the data folder."""
+
+    def __init__(self, device="AUTO", personal=True):
+        own = data_dir() / "gaze_eye.xml"
+        path = own if personal and own.exists() else MODELS / "gaze_eye.xml"
+        self.eye = load(path, device)
+        self.device = self.eye.device
+        self.name = f"{zlib.crc32(path.with_suffix('.bin').read_bytes()):08x}"      # a calibration only fits its network
+        self.personal = path == own
         # The second network is free on an NPU or GPU and too slow without one.
-        self.nose = None if self.device == "CPU" else load(MODELS / "gaze_nose.xml", self.device)
+        self.strip = None if self.device == "CPU" else load(MODELS / "gaze_eyes.xml", self.device)
         self.pose = None
 
     def reset(self):
@@ -100,17 +113,29 @@ class GazeEstimator:
         if not 10 < origin[2] < 300:        # the fit ran away: start clean next frame
             self.pose = None
             return None
-        view, turn = straight_view(frame, rotation, origin, camera, *EYES[1:])
-        if view is None:
-            return None
-        direction = to_camera(self.eyes(equalized(view)[None])[0], turn)
-        if self.nose:
-            view, turn = straight_view(frame, rotation, rotation @ NOSE[0] + shift, camera, *NOSE[1:])
+        head = np.array([np.arctan2(rotation[0, 2], rotation[2, 2]), np.arcsin(np.clip(-rotation[1, 2], -1, 1))])
+        places, views, turns, seen = [], [], [], []
+        for corners, center in zip(CORNERS, CENTERS):
+            # Where the image shows the eye, at the depth the head model gives it.
+            u, v = (points[list(corners), :2].mean(0) - camera[:2, 2]) / f
+            place = np.array([u, v, 1.0]) * (rotation @ center + shift)[2]
+            view, turn = straight_view(frame, rotation, place, camera, *EYE)
+            if view is None:
+                return None
+            places.append(place), views.append(view), turns.append(turn)
+            seen.append(head - [np.arctan2(turn[2, 0], turn[2, 2]), -np.arcsin(turn[2, 1])])
+        out = self.eye(np.stack(views), np.array(seen, np.float32))[0]
+        # The network says how much each eye counts; ray and starting point are mixed alike.
+        weight = out[:, 2].astype(float)
+        direction = sum(w * to_camera(o[:2], turn) for w, o, turn in zip(weight, out, turns))
+        start = weight @ np.array(places)
+        if self.strip:
+            view, turn = straight_view(frame, rotation, origin, camera, *STRIP)
             if view is not None:
-                direction = (1 - SHARE) * direction + SHARE * to_camera(self.nose(view[None])[0], turn)
+                direction = (1 - SHARE) * direction + SHARE * to_camera(self.strip(equalized(view)[None])[0], turn)
+                start = (1 - SHARE) * start + SHARE * origin
         direction /= np.linalg.norm(direction)
         gaps = [np.linalg.norm(points[list(a), :2] - points[list(b), :2], axis=1).mean() for a, b in LIDS]
         lips = np.linalg.norm(points[13, :2] - points[14, :2])
         width = np.linalg.norm(points[61, :2] - points[291, :2]) + 1e-6
-        head = np.degrees([np.arctan2(rotation[0, 2], rotation[2, 2]), np.arcsin(np.clip(-rotation[1, 2], -1, 1))])
-        return Gaze(direction, np.r_[origin, head], np.array(gaps) * origin[2] / f, lips / width)
+        return Gaze(direction, np.r_[start, np.degrees(head)], np.array(gaps) * origin[2] / f, lips / width)

@@ -319,7 +319,7 @@ def main():
     calibration.SPREAD[calibration.SIZE] = 0.25       # this dataset does not say how large the screens were
     z = zipfile.ZipFile(args.data)
     names = args.people or sorted({m[1] for n in z.namelist() if (m := re.match(r"(s\d+)/", n))}, key=lambda s: int(s[1:]))
-    tracker, results = Tracker(camera=object()), {}
+    tracker, results = Tracker(camera=object(), personal=False), {}
     for name in names:
         r = results[name] = person(watch(z, name, tracker, args.cache))
         new, old = np.mean(r["new"], 0), np.mean(r["old"], 0)

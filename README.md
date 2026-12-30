@@ -69,11 +69,12 @@
 
 Iris turns an ordinary webcam into an eye mouse for Windows. The cursor goes where you look, blinks click, and holding your mouth open starts dictation. Everything runs on the laptop. Built at Hack The Valley X at UTSC, where it won the Future Impact category and placed 4th overall.
 
-* **Gaze cursor**: two small networks, one looking at the eyes and one from the brows to the nose, give a gaze ray, and geometry turns it into a point on your screen. The head pose is only used to cancel head movement out
-* **Per-user calibration**: 45 seconds of following dots fits a model of your eyes, camera and screen, then tests itself on dots it has not seen
+* **Gaze cursor**: two small networks that see nothing but the eyes give a gaze ray, and geometry turns it into a point on your screen. The head pose is only used to cut out the eyes and to cancel head movement
+* **Per-user calibration**: about a minute of following dots fits a model of your eyes, camera and screen, then tests itself on dots it has not seen
 * **Steady cursor**: a fixation filter holds still while you look at something and jumps when you look away, instead of trailing behind
-* **Keeps learning**: every click with the real mouse corrects the calibration for how you sit now
-* **Light**: 30 frames per second on about a quarter of one CPU core on a laptop with an NPU
+* **Picks buttons for you**: the buttons near your gaze are outlined and take turns being selected, so small ones side by side can be clicked without pixel precision
+* **Keeps learning**: every click with the real mouse, and every button you pick, corrects the calibration for how you sit now
+* **Light**: 30 frames per second on about a third of one CPU core on a laptop with an NPU
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -99,14 +100,16 @@ flowchart LR
     subgraph vision["Per frame (tracker.py)"]
         camera["Camera thread<br/><sub>newest frame, no repeats</sub>"]
         face["Face landmarks<br/><sub>crop placed by the last frame</sub>"]
-        gaze["Gaze ray<br/><sub>eyes view + nose view + head pose</sub>"]
+        gaze["Gaze ray<br/><sub>each eye + both eyes + head pose</sub>"]
         lids["Lids<br/><sub>openness, blink freeze</sub>"]
     end
     subgraph control["Controller (app.py)"]
         model["Screen model<br/><sub>ray meets screen plane</sub>"]
         filter["Fixation filter<br/><sub>average + change test</sub>"]
+        picker["Button picker<br/><sub>takes turns, 1.25 s each</sub>"]
         gestures["Gestures<br/><sub>blinks, winks, holds</sub>"]
     end
+    finder["Button search thread<br/><sub>elements.py</sub>"]
     pointer["Pointer thread<br/><sub>120 Hz glide</sub>"]
     store[("calibration.json")]
     speech["Speech thread<br/><sub>Hex or VOSK</sub>"]
@@ -114,7 +117,10 @@ flowchart LR
 
     cam --> camera --> face --> gaze -->|"ray + eye position"| model
     face --> lids --> gestures
-    model -->|"px"| filter --> pointer --> win
+    model -->|"px"| filter --> picker --> pointer --> win
+    picker <-->|"point, buttons"| finder
+    finder -.->|"UI Automation"| win
+    picker -->|"outlines"| win
     gestures -->|"click, scroll, Alt+Tab"| win
     face -.->|"mouth held open"| speech -.->|"typed text"| win
     store <-->|"fit, clicks"| model
@@ -125,11 +131,12 @@ What happens to every frame, in order:
 
 1. The camera thread keeps only the newest frame, in the camera's own NV12 layout. A repeated frame is dropped before any work is done.
 2. MediaPipe's landmark network runs on a crop placed by the previous frame. The face detector runs only when there is no such crop. After 2 s without a face Iris checks about 5 times a second.
-3. Head pose comes from 16 points on the eye corners and nose. Nothing else of the face is used for the cursor.
-4. Two views are cut out as seen from straight ahead at 60 cm: a 256x64 strip with both eyes, and 224x160 from the brows to the tip of the nose. One network reads each view and its mirror image, and the two gaze directions are averaged. Without an NPU or GPU only the eye network runs.
+3. Head pose comes from 16 points on the eye corners and nose. It says where the eyes are and how the head is turned, and never moves the cursor by itself.
+4. The eyes are cut out as seen from straight ahead at 60 cm: 160x96 around each eye, and a 256x64 strip with both. The first network reads one eye at a time and says how much to trust it, so an eye hidden by a turned head counts less. The strip network adds 40%. Without an NPU or GPU only the first one runs.
 5. The gaze ray is intersected with the screen plane, using the twelve numbers calibration found for you.
-6. The fixation filter averages the current resting point (up to 75 samples). It restarts when recent samples disagree with older ones by more than chance, measured in units of your own noise, and at least two samples must agree.
-7. The pointer thread glides the real cursor there at 120 Hz and sleeps while it rests.
+6. The fixation filter averages the current resting point (up to 75 samples). It restarts when recent samples disagree with older ones by more than chance, measured in units of your own noise, and at least two samples must agree. After 2 s on one point it no longer creeps downwards, because lids droop while staring.
+7. When the eyes have rested for 0.35 s, a second thread asks Windows what can be clicked around that point. One item is selected at once. Several take turns for 1.25 s each, starting with the nearest, for three rounds. Looking away ends it.
+8. The pointer thread glides the real cursor there at 120 Hz and sleeps while it rests.
 
 ```mermaid
 sequenceDiagram
@@ -158,12 +165,12 @@ Calibration solves for physical quantities, not free regression weights:
 ```mermaid
 flowchart LR
     dots["13 dots"] --> rows["One robust row per dot<br/><sub>ray, eye position, target</sub>"]
-    head["Head circle<br/><sub>7 s, eyes on one dot</sub>"] --> rows
+    head["Head circle, leaning<br/><sub>15 s, eyes on one dot</sub>"] --> rows
     rows --> fit["Maximum a posteriori fit<br/><sub>eye axis, lens, tilt, offset, gain</sub>"]
     fit --> check["5 unseen dots<br/><sub>error shown to the user</sub>"]
     check -->|"good"| final["Refit on everything"]
     check -->|"poor"| dots
-    clicks(["Mouse clicks"]) -.-> final
+    clicks(["Mouse clicks and<br/>picked buttons"]) -.-> final
     refresh(["5 refresh dots"]) -.-> final
 ```
 
@@ -171,6 +178,9 @@ Limits and guarantees:
 
 * All processing is local and Iris itself never uses the network. Hex does its own updates.
 * No image is ever stored. `calibration.json` in `%LOCALAPPDATA%\iris` holds gaze rays, eye positions and screen points.
+* A picked button is looked up again right before the click. If something else is in its place, nothing is clicked.
+* A blink within 0.3 s after the selection moved on counts for the item before.
+* The button search reads positions and names of controls near the gaze, gives up after 0.45 s, and stores nothing.
 * The cursor freezes during blinks, while no face is visible, and when you look more than 20% of the screen size past its edge.
 * Moving the real mouse takes over at once; gaze waits 1.5 s before it moves the cursor again.
 * While recording, transcribing or paused, gaze and blinks do nothing. A drag is let go first, also on exit.
@@ -224,6 +234,7 @@ The first run opens the calibration. After that Iris starts straight away with t
 | `--calibrate` | calibrate again before starting |
 | `--click long` | left click with one long blink (0.4 to 1.0 s) instead of a double blink |
 | `--nudge` | fine-tune the resting cursor by turning the head: 20 px per degree past the first 1.5. Blink clicks on such spots then teach the calibration too |
+| `--no-pick` | do not outline and step through nearby buttons |
 | `--no-speech` | leave dictation off |
 | `--camera N` | use another camera |
 | `--verbose` | print frame rate and CPU load every 5 s |
@@ -233,6 +244,7 @@ The first run opens the calibration. After that Iris starts straight away with t
 | input | action |
 |---|---|
 | Look | move the cursor |
+| Rest the eyes near buttons | outline them and select one after the other |
 | Double blink | left click |
 | Triple blink | right click |
 | Four blinks | pick up to drag; a double blink drops |
@@ -243,11 +255,22 @@ The first run opens the calibration. After that Iris starts straight away with t
 | Hold the mouth open 1.5 s | start dictation; again to stop and type |
 | Ctrl+Alt+E, R, C, Q | pause, refresh, calibrate, quit |
 
+### Settings
+
+`%LOCALAPPDATA%\iris\settings.json` is written on the first start. Changes count from the next start.
+
+| setting | default | allowed |
+|---|---|---|
+| `left_click`, `right_click`, `drag`, `alt_tab` | `double blink`, `triple blink`, `four blinks`, `left wink` | those four, `long blink`, `none` |
+| `pick_buttons` | `true` | `true`, `false` |
+| `seconds_per_button` | `1.25` | 0.5 to 5 |
+| `rounds` | `3` | 1 to 20 |
+
 ### Calibration
 
-Follow the dot with your eyes. When asked, keep looking at it and turn your head in a slow circle. At the end Iris shows five test dots, where it thought you were looking, and the average error. A poor result repeats by itself and says what is probably wrong.
+Follow the dot with your eyes. When asked, keep looking at it and turn your head in a slow circle, then lean back and forward. At the end Iris shows five test dots, where it thought you were looking, and the average error. A poor result repeats by itself and says what is probably wrong.
 
-Refresh whenever the cursor has drifted, for example after changing how you sit. Clicking things with the real mouse does the same job without being asked. A blink click teaches nothing, because it would only confirm its own error.
+Refresh whenever the cursor has drifted, for example after changing how you sit. Clicking things with the real mouse and picking outlined buttons do the same job without being asked. A blink click on nothing in particular teaches nothing, because it would only confirm its own error.
 
 ### Getting the Best Accuracy
 
@@ -269,17 +292,17 @@ Refresh whenever the cursor has drifted, for example after changing how you sit.
 | | distance from the point looked at | worst person | wander while resting | frames without any movement |
 |---|---|---|---|---|
 | Iris 2.0 | 666 (661) | 680 | 14 (15) | 9% |
-| Iris 3 | **102 (115)** | 282 | 29 (33) | 59% |
+| Iris 3 | **116 (130)** | 271 | 23 (33) | 58% |
 
-Iris 2.0 looks steady because it hardly follows the eyes: while they covered the whole screen, its cursor covered 31 px. On a 14 inch laptop 102 px is about 1.6 cm, or 1.8 degrees. The best person averaged 37 px. The worst sat far to the side of the camera.
+Iris 2.0 looks steady because it hardly follows the eyes: while they covered the whole screen, its cursor covered 31 px. On a 14 inch laptop 116 px is about 1.8 cm, or 2.1 degrees. The best person averaged 45 px. An earlier version that also looked at the nose reached 102 (115) px on these people, who sat still, and was the worst of all networks once a head turned.
 
 What is left is mostly drift: people shift in their seats after calibrating. Learning removes it. Offset of the resting cursor in the last recording, half an hour after calibration:
 
 | clicks learned from | median (mean) |
 |---|---|
-| none | 94 (103) |
-| 4 | 78 (84) |
-| 13 | **69 (75)** |
+| none | 116 (127) |
+| 4 | 76 (90) |
+| 13 | **71 (83)** |
 
 **Filter.** The same recorded gaze through each smoother this project has used:
 
@@ -299,19 +322,19 @@ What is left is mostly drift: people shift in their seats after calibrating. Lea
 | double blink | 19 | 0.35 s |
 | `--click long` | 0 (none in 62 minutes) | none |
 
-**Cost.** Intel Core Ultra 7 258V, 1280x720, face in view. The webcam driver adds 5 to 8% of a core.
+**Cost.** Intel Core Ultra 7 258V on battery, 1280x720, face in view, without the button search. The webcam driver adds 5 to 8% of a core.
 
 | | frames per second | share of one core | memory |
 |---|---|---|---|
 | Iris 2.0, vision only | 22 | 101% | 229 MB |
-| Iris 3 on the NPU | 30 | **24%** | 181 MB |
-| Iris 3 on the GPU | 30 | 51% | 440 MB |
-| Iris 3 on the CPU, eye network only, on battery | 17 | 90% | 172 MB |
+| Iris 3 on the NPU | 30 | **31%** | 181 MB |
+| Iris 3 on the GPU | 30 | 55% | 533 MB |
+| Iris 3 on the CPU, one network only | 23 | 114% | 221 MB |
 
 | stage, NPU | time per frame | CPU time |
 |---|---|---|
-| face landmarks | 3.5 ms | 1.5 ms |
-| head pose, two views, two gaze networks | 11.4 ms | 2.9 ms |
+| face landmarks | 4.6 ms | 2.8 ms |
+| head pose, three views, two gaze networks | 11.5 ms | 5.1 ms |
 | lids, screen model, filter | 0.1 ms | 0.1 ms |
 | looking for a lost face | 2.0 ms | 1.3 ms |
 
@@ -354,7 +377,7 @@ The models are separate works with their own terms:
 |---|---|---|
 | `face_detector.tflite`, `face_landmarks_detector.tflite` | MediaPipe | Apache 2.0 |
 | `gaze_eyes` | trained further from [FAZE](https://github.com/NVlabs/few_shot_gaze) | NVIDIA Source Code License: research and evaluation only, no commercial use |
-| `gaze_nose` | trained further from an ETH-XGaze ResNet18 | non-commercial, like its training data |
+| `gaze_eye` | trained further from an ETH-XGaze ResNet18 | non-commercial, like its training data |
 
 Training data, method and notices are in [`iris/models/README.md`](iris/models/README.md).
 

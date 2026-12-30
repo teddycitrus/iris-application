@@ -104,6 +104,7 @@ def test_model_survives_a_save_and_is_refused_for_another_screen(tmp_path):
     again = ScreenModel.load(PX, tmp_path / "c.json")
     assert np.allclose(again(d, o), model(d, o)) and len(again.clicks) == 1
     assert ScreenModel.load((1280, 800), tmp_path / "c.json") is None
+    assert ScreenModel.load(PX, tmp_path / "c.json", network="another") is None
     (tmp_path / "c.json").write_text("{broken")
     assert ScreenModel.load(PX, tmp_path / "c.json") is None
 
@@ -114,7 +115,7 @@ def test_wild_rays_stay_finite():
         assert np.isfinite(model(np.array(d, float), np.array([0, -8, 52.0, 0, 0]))).all()
 
 
-def session(rng, noise, lag=0.15, blind=False):
+def session(rng, noise, lag=0.15, blind=False, lean=True):
     """What the calibration window collects from a simulated person who trails the dot by `lag`."""
     from iris.calibrate import CHECKS, DOTS, LOOP
     from iris.tracker import Sample
@@ -129,7 +130,9 @@ def session(rng, noise, lag=0.15, blind=False):
     followed = [] if blind else [look(t, at(t)) for t in np.arange(0.6, 18, 1 / 30)]
     still = lambda spots: [(np.array(s) * PX, [look(0, np.array(s) * PX) for _ in range(20)]) for s in spots]
     circle = [look(0, (960, 600), (3 * np.cos(a), -8 + 2 * np.sin(a), 52), (9 * np.cos(a), 8 * np.sin(a))) for a in np.linspace(0, 6.3, 180)]
-    return np.column_stack([times, path]), followed, still(DOTS), (np.array([960.0, 600.0]), circle), still(CHECKS)
+    back = [look(0, (960, 600), (0, -8 - s / 5, 52 + s)) for s in 14 * np.sin(np.linspace(0, 6.3, 200)) + 10]
+    moves = [(np.array([960.0, 600.0]), seen) for seen in ([circle, back] if lean else [circle])]
+    return np.column_stack([times, path]), followed, still(DOTS), moves, still(CHECKS)
 
 
 def test_a_calibration_session_gives_an_accurate_model_despite_lag():
@@ -142,6 +145,17 @@ def test_a_calibration_session_gives_an_accurate_model_despite_lag():
     model.params[-2:] = 0
     unaware = [np.linalg.norm(model(d, o) - xy) for d, o, xy in grid(3, head=(6, 8))]
     assert np.mean(turned) < 0.6 * np.mean(unaware)
+
+
+def test_leaning_during_calibration_keeps_it_right_after_sitting_back():
+    from iris.calibrate import fit_session
+    error = {}
+    for lean in (False, True):
+        for seed in range(4):
+            model, _ = fit_session(PX, CM, *session(np.random.default_rng(seed), 0.012, lean=lean))
+            rows = [seen(xy, (0, -12, 76)) for xy in ((300, 200), (1600, 200), (300, 1000), (1600, 1000), (960, 600))]
+            error.setdefault(lean, []).append(np.mean([np.linalg.norm(model(d, o) - xy) for d, o, xy in rows]))
+    assert np.mean(error[True]) < 0.8 * np.mean(error[False])
 
 
 def test_a_session_without_a_face_is_refused():
@@ -317,6 +331,81 @@ def test_looking_down_lowers_the_lids_but_keeps_tracking():
     assert not r[:, 0].any() and r[70:, 1].all()
 
 
+def test_staring_does_not_let_the_cursor_sink_but_a_look_down_still_moves_it():
+    f = FixationFilter((20, 20))
+    y = [f((500, 500 + max(0, i - 30) / 3), i / 30)[1] for i in range(210)]        # the estimate sinks by 10 px/s
+    assert y[-1] - 500 < 25
+    for i in range(210, 225):
+        p = f((500, 760), i / 30)
+    assert abs(p[1] - 760) < 5
+
+
+# Picking buttons
+
+ROW = [(100, 100, 140, 140), (150, 100, 190, 140), (200, 100, 240, 140)]
+
+
+def picking(point=(170, 160), rects=ROW, **k):
+    from iris.picker import Item, Picker
+    p = Picker(120, **k)
+    for i in range(12):
+        p(point, i == 0, i / 30)
+    assert p.wanted is not None
+    p.offer([Item(r) for r in rects], 0.4)
+    return p
+
+
+def test_items_take_turns_for_three_rounds_and_then_leave_it():
+    p, seen = picking(), []
+    for i in range(12, 600):
+        if p((170, 160), False, i / 30) is not None:
+            seen.append(p.at)
+    turns = [a for a, b in zip(seen, seen[1:] + [None]) if a != b]
+    assert turns == [0, 1, 2] * 3 and len(seen) / 30 == pytest.approx(9 * 1.25, abs=0.5)
+    assert p.wanted is None and not p.items                 # quiet while the eyes stay
+    for i in range(600, 620):
+        p((600, 600), i == 600, i / 30)
+    assert p.wanted is not None
+
+
+def test_a_blink_just_after_a_step_means_the_item_before():
+    p = picking()
+    t = 0.4
+    while p.at == 0:
+        t += 1 / 30
+        p((170, 160), False, t)
+    assert p.choose(t + 0.1).rect == ROW[1]
+    p = picking()
+    while p.at == 0:
+        t += 1 / 30
+        p((170, 160), False, t)
+    assert p.choose(t + 0.6).rect == ROW[2]
+
+
+def test_large_items_are_clicked_near_the_gaze_and_far_ones_ignored():
+    p = picking((500, 300), [(0, 280, 1900, 330), (900, 100, 940, 140)])
+    assert len(p.items) == 1 and tuple(p.current.target) == (500, 305) and not p.current.small
+
+
+def test_the_search_starts_at_the_gaze_and_stays_on_the_screen():
+    from iris.elements import spiral
+    s = spiral(np.array([10.0, 600.0]), 100, np.array([1920, 1080]))
+    assert tuple(s[0]) == (10, 600) and (s >= 0).all() and np.linalg.norm(s - [10, 600], axis=1).max() <= 100
+
+
+def test_settings_are_checked_and_written_once(tmp_path):
+    from iris import settings
+    path, said = tmp_path / "settings.json", []
+    assert settings.load(path) == settings.DEFAULTS and path.exists()
+    path.write_text('{"left_click": "long blink", "rounds": 99, "drag": "long blink", "wat": 1}')
+    s = settings.load(path, said.append)
+    assert s["left_click"] == "long blink" and s["rounds"] == 3 and len(said) == 2
+    b = settings.bindings(s, said.append)
+    assert b == {"long": "left_click", "blink-3": "right_click", "wink-left": "alt_tab"} and len(said) == 3
+    path.write_text("{broken")
+    assert settings.load(path, said.append) == settings.DEFAULTS
+
+
 # Images
 
 def test_nv12_crop_matches_bgr():
@@ -340,25 +429,49 @@ def test_crops_outside_the_image_are_safe():
 
 # Networks
 
-@pytest.mark.parametrize("name, shape", [("gaze_eyes", (64, 256, 3)), ("gaze_nose", (160, 224, 3))])
-def test_a_mirrored_face_looks_the_other_way(name, shape):
+def test_a_mirrored_strip_looks_the_other_way():
     from iris.runtime import MODELS, load
-    net = load(MODELS / f"{name}.xml", "CPU")
-    image = np.random.default_rng(0).integers(60, 200, shape, np.uint8)
+    net = load(MODELS / "gaze_eyes.xml", "CPU")
+    image = np.random.default_rng(0).integers(60, 200, (64, 256, 3), np.uint8)
     yaw, pitch = net(image[None])[0].ravel()
     other_yaw, other_pitch = net(np.ascontiguousarray(image[:, ::-1])[None])[0].ravel()
     assert other_yaw == pytest.approx(-yaw, abs=1e-3) and other_pitch == pytest.approx(pitch, abs=1e-3)
     assert abs(yaw) < 1.2 and abs(pitch) < 1.2
 
 
+def test_mirroring_the_person_swaps_the_eyes():
+    from iris.runtime import MODELS, load
+    net = load(MODELS / "gaze_eye.xml", "CPU")
+    eyes = np.random.default_rng(0).integers(60, 200, (2, 96, 160, 3), np.uint8)
+    head = np.array([[0.2, -0.1], [0.1, -0.1]], np.float32)
+    a = net(eyes, head)[0].copy()
+    b = net(np.ascontiguousarray(eyes[::-1, :, ::-1]), np.ascontiguousarray(head[::-1] * [-1, 1]).astype(np.float32))[0]
+    assert np.allclose(b[::-1] * [-1, 1, 1], a, atol=2e-3)
+    assert a[:, 2].sum() == pytest.approx(1, abs=1e-3) and (a[:, 2] > 0).all()
+
+
+def test_a_network_trained_on_the_user_is_preferred(tmp_path, monkeypatch):
+    import shutil
+    from iris import gaze
+    monkeypatch.setattr(gaze, "data_dir", lambda: tmp_path)
+    shipped = gaze.GazeEstimator("CPU")
+    for kind in ("xml", "bin"):
+        shutil.copy(gaze.MODELS / f"gaze_eye.{kind}", tmp_path)
+    with open(tmp_path / "gaze_eye.bin", "ab") as f:
+        f.write(b"other")
+    own = gaze.GazeEstimator("CPU")
+    assert own.personal and not shipped.personal and own.name != shipped.name
+    assert gaze.GazeEstimator("CPU", personal=False).name == shipped.name
+
+
 def test_the_virtual_camera_points_at_its_target():
-    from iris.gaze import EYES, straight_view, to_camera
+    from iris.gaze import STRIP, straight_view, to_camera
     camera = np.array([[1000, 0, 640], [0, 1000, 360], [0, 0, 1.0]])
     target = np.array([12.0, -6.0, 55.0])
     bgr = np.zeros((720, 1280, 3), np.uint8)
     u, v = (camera @ target)[:2] / target[2]
     bgr[int(v) - 2:int(v) + 3, int(u) - 2:int(u) + 3] = 255
-    view, turn = straight_view(Frame(0.0, bgr=bgr), np.eye(3), target, camera, *EYES[1:])
+    view, turn = straight_view(Frame(0.0, bgr=bgr), np.eye(3), target, camera, *STRIP)
     y, x = (np.array(np.nonzero(view[:, :, 0] > 100)).mean(1))
     assert abs(x - 128) < 3 and abs(y - 32) < 3
     # Looking straight into that camera means looking back along the line from the target to it.

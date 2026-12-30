@@ -18,10 +18,10 @@ AWAY_PAUSE = 0.15       # seconds between those checks
 
 
 class Tracker:
-    def __init__(self, camera=None, device="AUTO", usual_opening=None):
+    def __init__(self, camera=None, device="AUTO", usual_opening=None, personal=True):
         self.camera = camera or Camera()
         self.face = FaceTracker(device)
-        self.gaze = GazeEstimator(device)
+        self.gaze = GazeEstimator(device, personal)
         self.lids = Lids(usual_opening)
         self.frames = 0
         self.busy = 0.0         # seconds of work, for the load readout

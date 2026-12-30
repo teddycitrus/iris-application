@@ -1,4 +1,4 @@
-"""Fullscreen calibration: follow a moving dot, look at a few still ones, circle the head, check."""
+"""Fullscreen calibration: follow a moving dot, look at a few still ones, circle the head, lean, check."""
 
 import copy
 import time
@@ -21,6 +21,7 @@ COLLECT = 0.70          # shortest time samples are taken for
 SAMPLES = 12            # and the fewest samples accepted
 PATIENCE = 4.0          # seconds after which a dot without enough samples is skipped
 HEAD_TIME = 7.0
+LEAN_TIME = 8.0         # people sit back after calibrating, and that shifts everything unless it was seen
 SPEED = 300             # px per second of the moving dot on a 1920 px wide screen
 LAGS = np.arange(0.0, 0.31, 0.05)       # seconds the eyes and the camera may trail the dot
 GOOD_PX, POOR_PX = 130, 220     # on a 1920 px wide screen
@@ -33,14 +34,14 @@ def rows_of(visits):
     return [(*condense([(s.direction, s.pose) for s in seen])[:2], xy) for xy, seen in visits if len(seen) >= 5]
 
 
-def fit_session(px, cm, track, followed, visits, head, checks):
+def fit_session(px, cm, track, followed, visits, moves, checks):
     """Fit everything, measure the error on the check dots before they are added.
 
     track: (time, x, y) of the moving dot; followed: samples taken meanwhile; visits and checks:
-    (target, samples) per still dot; head: the same for the head circle.
+    (target, samples) per still dot; moves: the same for the head circle and the leaning.
     Returns (model, [(check dot, estimate)]) or None when too little was seen.
     """
-    still = rows_of(visits) + rows_of([(head[0], head[1][i:i + 15]) for i in range(0, len(head[1]), 15)])
+    still = rows_of(visits) + rows_of([(xy, seen[i:i + 15]) for xy, seen in moves for i in range(0, len(seen), 15)])
     check, model, best = rows_of(checks), None, np.inf
     if len(followed) < 60 or len(still) < 4 or len(check) < 3:
         return None
@@ -197,16 +198,16 @@ class CalibrationWindow:
                 return goal, rows
             yield
 
-    def _head(self):
+    def _move(self, text, seconds):
         """Eyes on the centre while the head moves: teaches the model to tell the two apart."""
         yield from self._visit((0.5, 0.5))
         self.inbox.clear()
         t0, rows = time.perf_counter(), []
-        while (now := time.perf_counter() - t0) < HEAD_TIME:
+        while (now := time.perf_counter() - t0) < seconds:
             rows += [self.inbox.popleft() for _ in range(len(self.inbox))]
             self.canvas.delete("all")
-            self._dot(self.at, now / HEAD_TIME)
-            self._text("Keep your eyes on the dot and slowly turn your head in a circle", self.px[1] * 0.62)
+            self._dot(self.at, now / seconds)
+            self._text(text, self.px[1] * 0.62)
             yield
         return self.at.copy(), [r for r in rows if r.t > t0 + 1.0]
 
@@ -233,10 +234,11 @@ class CalibrationWindow:
             visits, checks = [], []
             for spot in DOTS:
                 visits.append((yield from self._visit(spot)))
-            head = yield from self._head()
+            moves = [(yield from self._move("Keep your eyes on the dot and slowly turn your head in a circle", HEAD_TIME)),
+                     (yield from self._move("Keep your eyes on the dot and slowly lean back, then forward", LEAN_TIME))]
             for spot in CHECKS:
                 checks.append((yield from self._visit(spot)))
-            result = fit_session(self.px, self.cm, track, followed, visits, head, checks)
+            result = fit_session(self.px, self.cm, track, followed, visits, moves, checks)
             if result:
                 model = result[0]
                 self.log(f"Calibration: {model.error_px:.0f} px mean error on {len(result[1])} unseen dots, "

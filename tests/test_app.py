@@ -6,8 +6,10 @@ import numpy as np
 import pytest
 
 from fakes import PERSON, FakeDesktop, look_at
+from iris import settings
 from iris.app import Controller
 from iris.calibration import ScreenModel
+from iris.picker import Item, Picker
 from iris.pointer import Pointer
 from iris.tracker import Sample
 
@@ -35,6 +37,33 @@ class FakePointer:
         return self.mouse_in_use
 
 
+class FakeFinder:
+    """A screen with fixed buttons. `gone` buttons have moved away since they were found."""
+
+    def __init__(self, rects):
+        self.rects, self.gone, self.asked, self._new = rects, False, 0, None
+
+    def ask(self, point, radius):
+        self.asked, self._new = self.asked + 1, [Item(r) for r in self.rects]
+
+    def poll(self):
+        new, self._new = self._new, None
+        return new
+
+    def still_there(self, item):
+        return not self.gone
+
+
+class FakeOutline:
+    shown = None
+
+    def show(self, rects, selected):
+        self.shown = rects, selected
+
+    def hide(self):
+        self.shown = None
+
+
 class FakeSpeech:
     available = True
 
@@ -50,12 +79,16 @@ class FakeSpeech:
 class Rig:
     """The controller with a person who does exactly what the test says."""
 
-    def __init__(self, click="double", nudge=False):
+    def __init__(self, click="double", nudge=False, buttons=None):
         self.model = ScreenModel(PX, CM)
         self.model.params = PERSON.copy()
         self.desk, self.speech, self.t = FakeDesktop(), FakeSpeech(), 0.0
         self.pointer = FakePointer(self.desk)
-        self.control = Controller(self.model, self.pointer, self.speech, out=self.desk, click=click, nudge=nudge)
+        self.control = Controller(self.model, self.pointer, self.speech, out=self.desk, nudge=nudge,
+                                  actions=settings.bindings({**settings.DEFAULTS, "left_click": f"{click} blink"}))
+        if buttons is not None:
+            self.control.picker, self.control.finder = Picker(120), FakeFinder(buttons)
+            self.control.outline = self.outline = FakeOutline()
 
     def do(self, at=(960, 600), seconds=0.5, closed=(False, False), mouth=0.0, face=True, head=(0, 0)):
         o = np.array([0, -8, 52.0, *head])
@@ -234,6 +267,55 @@ def test_dictation_still_types_and_never_takes_over_a_running_one(monkeypatch):
     other.toggle()
     other._thread.join(2)
     assert not other.busy and all(c[0] == "status" for c in other._run_hex.calls)
+
+
+CORNER = [(1700, 0, 1770, 44), (1775, 0, 1845, 44), (1850, 0, 1920, 44)]       # minimize, maximize, close
+
+
+def test_the_cursor_steps_through_close_buttons_and_a_double_blink_clicks_the_selected_one():
+    r = Rig(buttons=CORNER).do((400, 700), 1).do((1800, 70), 0.6)
+    assert r.desk.at == (1810, 22)                          # the nearest one first
+    seen = [r.desk.at]
+    for _ in range(80):
+        r.do((1800, 70), 1 / 30)
+        if r.desk.at != seen[-1]:
+            seen.append(r.desk.at)
+    assert seen == [(1810, 22), (1885, 22), (1735, 22)]
+    r.do((1800, 70), 0.5).blinks(2, at=(1800, 70))
+    assert r.made("click") == [("click", (0x0002, 0x0004), (1735, 22))]
+    assert r.outline.shown is None
+
+
+def test_a_single_button_is_selected_at_once_and_the_click_teaches():
+    r = Rig(buttons=[(900, 500, 960, 540)]).do((400, 700), 1).do((870, 580), 1.5)
+    assert r.desk.at == (930, 520) and r.outline.shown == ([(900, 500, 960, 540)], 0)
+    r.blinks(2, at=(870, 580))
+    assert len(r.made("click")) == 1 and r.control.learned == 1
+    r.control.picker = None
+    before = np.linalg.norm(np.subtract((870, 580), (930, 520)))
+    r.do((400, 700), 1).do((870, 580), 1.5)
+    assert np.linalg.norm(np.subtract(r.desk.at, (930, 520))) < 0.7 * before
+
+
+def test_nothing_is_clicked_when_the_button_has_moved():
+    r = Rig(buttons=CORNER).do((400, 700), 1).do((1800, 70), 0.8)
+    r.control.finder.gone = True
+    r.blinks(2, at=(1800, 70))
+    assert not r.made("click") and r.control.learned == 0
+
+
+def test_looking_away_mouse_and_pause_end_the_picking():
+    r = Rig(buttons=CORNER).do((400, 700), 1).do((1800, 70), 0.8)
+    assert r.outline.shown
+    r.do((600, 700), 0.3)
+    assert r.outline.shown is None and r.desk.at[0] < 700
+    r.do((1800, 70), 0.8)
+    r.pointer.mouse_in_use = True
+    assert r.do((1800, 70), 0.1).outline.shown is None
+    r.pointer.mouse_in_use = False
+    r.do((400, 700), 1).do((1800, 70), 0.8)
+    r.control.request_pause()
+    assert r.do((1800, 70), 0.1).outline.shown is None
 
 
 def test_losing_the_face_or_looking_away_freezes_the_cursor():

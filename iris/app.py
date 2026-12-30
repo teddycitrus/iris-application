@@ -8,12 +8,15 @@ from collections import deque
 
 import numpy as np
 
-from . import desktop
+from . import desktop, settings
 from .blinks import Gestures
 from .calibrate import CalibrationWindow
 from .calibration import ScreenModel, condense
 from .camera import Camera
+from .elements import Finder
 from .nudge import Nudge
+from .outline import Outline
+from .picker import WAIT, Picker
 from .pointer import Pointer
 from .runtime import data_dir
 from .smoothing import FixationFilter
@@ -29,6 +32,7 @@ SCROLL_ZONE = 0.30          # top and bottom share of the screen where a right w
 SCROLL_STEP, SCROLL_EVERY = 100, 0.3
 LOOK_AWAY = 0.20            # gaze further outside the screen than this share freezes the cursor
 PAUSE, QUIT, REFRESH, CALIBRATE = "E", "Q", "R", "C"      # with Ctrl+Alt
+REACH = 1.6, 100, 220       # buttons are looked for within this many calibration errors, and px limits at 1920
 
 
 def log(message):
@@ -38,9 +42,11 @@ def log(message):
 class Controller:
     """Decides what each gaze sample does. Holds no camera, window or network."""
 
-    def __init__(self, model, pointer, speech=None, out=desktop, click="double", nudge=False):
+    def __init__(self, model, pointer, speech=None, out=desktop, actions=None, nudge=False,
+                 picker=None, finder=None, outline=None):
         self.model, self.pointer, self.speech, self.out = model, pointer, speech, out
-        self.click_style = click
+        self.actions = actions or settings.bindings(settings.DEFAULTS)
+        self.picker, self.finder, self.outline = picker, finder, outline
         self.filter = FixationFilter(model.noise_px)
         self.nudge = Nudge(model.px[0]) if nudge else None
         self.gestures = Gestures()
@@ -49,6 +55,8 @@ class Controller:
         self._rays = deque(maxlen=40)
         self._latched = None
         self._placed = None         # gaze rays from just before a click on a nudged spot
+        self._chosen = None         # the outlined item a blink was made on
+        self._looked = []           # gaze rays from when the buttons around them were looked up
         self._last_click = self._last_scroll = -10.0
         self._mouth_since = None
         self._closed_since = None
@@ -71,6 +79,7 @@ class Controller:
         self.paused = not self.paused
         self.drop()
         self.pointer.rest()
+        self.release()
         self.filter.reset()
         if self.nudge:
             self.nudge.reset()
@@ -88,8 +97,9 @@ class Controller:
         if sample is None:
             self._lost = self._lost or t
             self.gestures.reset()
-            self._closed_since = self._latched = None
+            self._closed_since = self._latched = self._chosen = None
             self.pointer.rest()
+            self.release()
             if t - self._lost > FACE_GONE:
                 self._mouth_since = None
                 self.drop()
@@ -101,9 +111,12 @@ class Controller:
         if self.locked:
             self.drop()
             self.pointer.rest()
+            self.release()
             return
         if sample.closed.any() and self._latched is None:
-            self._latched = self.pointer.heading()      # where the user was aiming before the lids moved
+            self._chosen = self.picker.choose(t) if self.picker else None
+            # where the user was aiming before the lids moved
+            self._latched = tuple(self._chosen.target) if self._chosen else self.pointer.heading()
             self._placed = self._recent(t) if self.nudge and self.nudge.active else None
         if sample.steady:
             self._rays.append((t, sample.direction, sample.pose))
@@ -111,8 +124,10 @@ class Controller:
         if not in_use:
             self._point(sample, t)
             self._act(events, t)
+        else:
+            self.release()
         if self.gestures.idle:
-            self._latched = None
+            self._latched = self._chosen = None
 
     def _point(self, sample, t):
         if not sample.steady or self.gestures.wink is not None:
@@ -121,34 +136,62 @@ class Controller:
         away = self.model.px * LOOK_AWAY
         if (xy < -away).any() or (xy > self.model.px + away).any():
             self.pointer.rest()
+            self.release()
             return
         if self.nudge and (self.filter.t is None or t - self.filter.t > self.filter.GAP):
             self.nudge.reset()
         point = self.filter(xy, t)
         if self.nudge:
             point = self.nudge(point, self.filter.saccade, sample.pose[3:], t)
-        self.pointer.aim(point)
+        spot = self._pick(point, t) if self.picker and not self.dragging else None
+        self.pointer.aim(point if spot is None else spot)
+
+    def _pick(self, point, t):
+        """The outlined item the cursor belongs on, or None."""
+        spot = self.picker(point, self.filter.saccade, t, hold=not self.gestures.idle)
+        if self.picker.wanted is not None:
+            self._looked = [(d, o) for s, d, o in self._rays if t - s < WAIT]
+            self.finder.ask(self.picker.wanted, self.picker.radius)
+            self.picker.wanted = None
+        found = self.finder.poll()
+        if found is not None:
+            self.picker.offer(found, t)
+            spot = self.picker.current.target if self.picker.current else spot
+        if self.outline:
+            if self.picker.current:
+                self.outline.show([i.rect for i in self.picker.items], self.picker.at)
+            else:
+                self.outline.hide()
+        return spot
+
+    def release(self):
+        """Forget the outlined items."""
+        if self.picker and (self.picker.items or self.picker.busy):
+            self.picker.reset()
+        if self.outline:
+            self.outline.hide()
 
     def _act(self, events, t):
         ready = t - self._last_click > CLICK_COOLDOWN
-        left = "blink-2" if self.click_style == "double" else "long"
         for e in events:
+            action = self.actions.get(e)
             if self.dragging:
                 if e in ("blink-2", "blink-3", "blink-4", "long"):
                     self._return()
                     self.drop()
                     self._last_click = t
-            elif e == "blink-4" and ready:
+            elif action == "drag" and ready:
                 self._return()
+                self.release()
                 self.out.press(True)
                 self.dragging = True
                 self.out.tone((660, 60))
                 log("Picked up; a double blink drops")
-            elif e == left and ready:
+            elif action == "left_click" and ready:
                 self._click(desktop.LEFT, "Left click", t)
-            elif e == "blink-3" and ready:
+            elif action == "right_click" and ready:
                 self._click(desktop.RIGHT, "Right click", t)
-            elif e == "wink-left" and ready:
+            elif action == "alt_tab" and ready:
                 self.out.alt_tab()
                 self._last_click = t
                 log("Alt+Tab")
@@ -172,13 +215,26 @@ class Controller:
 
     def _click(self, button, name, t):
         self._return()
-        self.out.click(button)
         self._last_click = t
+        item = self._chosen
+        if item:
+            self.picker.done(t)
+            if self.outline:
+                self.outline.hide()
+            if not self.finder.still_there(item):
+                self.out.tone((300, 120))
+                log("The button has moved; nothing was clicked")
+                return
+        self.out.click(button)
+        # Picking an item says where the eyes were when they came to rest, whatever the gaze estimate was.
+        if item and item.small:
+            self._teach(self._looked, item.target)
         # The user put the cursor on this spot by hand, or rather by head, so they looked at it.
         # A click without a nudge teaches nothing: it would only confirm its own error.
         if self._placed and self._latched is not None:
             self._teach(self._placed, self._latched)
-        log(f"{name} at {self.out.cursor()}")
+        x, y = self.out.cursor()
+        log(f"{name} at {x:.0f}, {y:.0f}" + (", picked" if item else ""))
 
     def _long_closure(self, sample, t):
         """Both eyes closed: past HOLD pauses or resumes, past REFRESH_HOLD refreshes. Acts on opening."""
@@ -244,6 +300,7 @@ def calibrate(tracker, px, cm, model=None):
     result = CalibrationWindow(tracker, px, cm, log).run(refresh=model)
     gc.collect()        # Tcl aborts the process if its window is collected on another thread
     if result is not None:
+        result.network = tracker.gaze.name
         result.save()
     return result
 
@@ -252,9 +309,9 @@ def run(args):
     desktop.be_dpi_aware()
     px, cm = desktop.screen_size()
     log(f"Screen {px[0]}x{px[1]} px, {cm[0]:.0f}x{cm[1]:.0f} cm")
-    model = None if args.calibrate else ScreenModel.load(px)
     tracker = Tracker(Camera(args.camera))
-    log(f"Networks on {tracker.gaze.device}")
+    model = None if args.calibrate else ScreenModel.load(px, network=tracker.gaze.name)
+    log(f"Networks on {tracker.gaze.device}{', trained on you' if tracker.gaze.personal else ''}")
     speech = None if args.no_speech else Speech(log=log)
     if speech:
         log(f"Dictation: {speech.name or 'unavailable'}")
@@ -273,9 +330,23 @@ def run(args):
             speech.close()
 
 
+def reach(model):
+    """How far around the gaze to look for buttons, from how wrong the calibration was."""
+    unit = model.px[0] / 1920
+    return float(np.clip(REACH[0] * (model.error_px or 0), REACH[1] * unit, REACH[2] * unit))
+
+
 def loop(tracker, model, speech, px, cm, args):
     pointer = Pointer(px).start()
-    control = Controller(model, pointer, speech, click=args.click, nudge=args.nudge)
+    chosen = settings.load(log=log)
+    if args.click == "long":
+        chosen["left_click"] = "long blink"
+    picker = finder = outline = None
+    if chosen["pick_buttons"] and not args.no_pick:
+        picker = Picker(reach(model), chosen["seconds_per_button"], chosen["rounds"])
+        finder, outline = Finder(px, log).start(), Outline().start()
+    control = Controller(model, pointer, speech, actions=settings.bindings(chosen, log), nudge=args.nudge,
+                         picker=picker, finder=finder, outline=outline)
     quit_now = []
     keys = desktop.Hotkeys({
         PAUSE: control.request_pause,
@@ -296,11 +367,14 @@ def loop(tracker, model, speech, px, cm, args):
             control.update(sample, sample.t if sample else now)
             if control.wants:
                 control.drop()
+                control.release()
                 pointer.rest()
                 fresh = calibrate(tracker, px, cm, model if control.wants == "refresh" else None)
                 if fresh is not None:
                     model = control.model = fresh
                     control.filter = FixationFilter(model.noise_px)
+                    if picker:
+                        picker.radius = reach(model)
                     tracker.lids.usual = model.eyes_open
                 control.wants = None
                 report, cpu = time.perf_counter(), time.process_time()
@@ -317,6 +391,9 @@ def loop(tracker, model, speech, px, cm, args):
         control.drop()
         keys.stop()
         pointer.stop()
+        if picker:
+            finder.stop()
+            outline.stop()
         if control.learned:
             model.save()
             log(f"Learned from {control.learned} clicks")
@@ -329,6 +406,7 @@ def main(argv=None):
     p.add_argument("--click", choices=("double", "long"), default="double",
                    help="left click with a double blink or with one long blink")
     p.add_argument("--nudge", action="store_true", help="fine-tune the resting cursor by turning the head")
+    p.add_argument("--no-pick", action="store_true", help="do not outline and step through nearby buttons")
     p.add_argument("--no-speech", action="store_true", help="do not start dictation")
     p.add_argument("--verbose", action="store_true", help="print frame rate and CPU load every 5 s")
     args = p.parse_args(argv)
