@@ -5,8 +5,7 @@ from collections import namedtuple
 import cv2
 import numpy as np
 
-from . import weights
-from .runtime import load
+from .runtime import MODELS, load
 
 # Resting-face positions in cm (x image right, y down, z away from the camera) of points
 # that do not move with expression, from MediaPipe's canonical face model.
@@ -25,8 +24,13 @@ EYE_CENTER = MODEL[:4].mean(0)
 LIDS = (((160, 159, 158), (144, 145, 153)), ((385, 386, 387), (380, 374, 373)))
 
 FOCAL = 1.39                # focal length over image height; calibration absorbs the error
-STRIP = (256, 64)           # network input: both eyes seen from straight ahead at 60 cm
-STRIP_FOCAL, STRIP_DISTANCE = 1300.0, 60.0
+
+# Both networks look through a virtual camera that faces its target straight on, level with the
+# head, from 60 cm: (target on the head model, focal length, size)
+DISTANCE = 60.0
+EYES = (EYE_CENTER, 1300.0, (256, 64))                              # only the eyes
+NOSE = (np.array([0.0, -1.3, -4.0]), 960.0, (224, 160))             # brows to nose tip
+SHARE = 0.5                 # weight of the second network in the average
 
 # direction: unit gaze vector; pose: point between the eyes in cm, then head yaw to the user's
 # right and pitch down in degrees; openness: lid gap of the user's right and left eye, cm;
@@ -45,35 +49,43 @@ def head_pose(points, camera, guess=None):
     return r, t
 
 
-def eye_strip(frame, rotation, origin, camera):
-    """Both eyes warped to a camera that looks straight at them, level with the head."""
-    distance = np.linalg.norm(origin)
-    forward = origin / distance
+def straight_view(frame, rotation, target, camera, focal, size):
+    """RGB view of a head point as seen from straight ahead, and the rotation into that view."""
+    distance = np.linalg.norm(target)
+    forward = target / distance
     down = np.cross(forward, rotation[:, 0])
     down /= np.linalg.norm(down)
     turn = np.stack([np.cross(down, forward), down, forward])
-    virtual = np.array([[STRIP_FOCAL, 0, STRIP[0] / 2], [0, STRIP_FOCAL, STRIP[1] / 2], [0, 0, 1]])
-    warp = virtual @ np.diag([1, 1, STRIP_DISTANCE / distance]) @ turn @ np.linalg.inv(camera)
-    back = np.linalg.inv(warp)
-    corners = back @ np.array([[0, STRIP[0], 0, STRIP[0]], [0, 0, STRIP[1], STRIP[1]], [1] * 4], float)
+    w, h = size
+    virtual = np.array([[focal, 0, w / 2], [0, focal, h / 2], [0, 0, 1]])
+    warp = virtual @ np.diag([1, 1, DISTANCE / distance]) @ turn @ np.linalg.inv(camera)
+    corners = np.linalg.inv(warp) @ np.array([[0, w, 0, w], [0, 0, h, h], [1] * 4], float)
     corners = corners[:2] / corners[2]
     rgb, (x0, y0) = frame.rgb(*(corners.min(1) - 2), *(corners.max(1) + 3))
     if rgb is None:
         return None, turn
     warp = warp @ np.array([[1, 0, x0], [0, 1, y0], [0, 0, 1]], float)
-    strip = cv2.warpPerspective(rgb, warp, STRIP, flags=cv2.INTER_LINEAR)
-    luma = cv2.cvtColor(strip, cv2.COLOR_RGB2YCrCb)
+    return cv2.warpPerspective(rgb, warp, size, flags=cv2.INTER_LINEAR), turn
+
+
+def equalized(rgb):
+    luma = cv2.cvtColor(rgb, cv2.COLOR_RGB2YCrCb)
     luma[:, :, 0] = cv2.equalizeHist(luma[:, :, 0])
-    return cv2.cvtColor(luma, cv2.COLOR_YCrCb2RGB), turn
+    return cv2.cvtColor(luma, cv2.COLOR_YCrCb2RGB)
+
+
+def to_camera(angles, turn):
+    """Unit vector in the camera frame from a network's (yaw, pitch) in its own view."""
+    yaw, pitch = np.asarray(angles, np.float64).ravel()
+    return np.array([np.sin(yaw) * np.cos(pitch), np.sin(pitch), -np.cos(yaw) * np.cos(pitch)]) @ turn
 
 
 class GazeEstimator:
     def __init__(self, device="AUTO"):
-        try:
-            self.net = load(weights.gaze_model(), device)
-        except RuntimeError:        # damaged file on disk
-            weights.forget()
-            self.net = load(weights.gaze_model(), device)
+        self.eyes = load(MODELS / "gaze_eyes.xml", device)
+        self.device = self.eyes.device
+        # The second network is free on an NPU or GPU and too slow without one.
+        self.nose = None if self.device == "CPU" else load(MODELS / "gaze_nose.xml", self.device)
         self.pose = None
 
     def reset(self):
@@ -83,15 +95,19 @@ class GazeEstimator:
         f = FOCAL * frame.height
         camera = np.array([[f, 0, frame.width / 2], [0, f, frame.height / 2], [0, 0, 1]])
         self.pose = head_pose(points, camera, self.pose)
-        rotation = cv2.Rodrigues(self.pose[0])[0]
-        origin = rotation @ EYE_CENTER + self.pose[1].ravel()
+        rotation, shift = cv2.Rodrigues(self.pose[0])[0], self.pose[1].ravel()
+        origin = rotation @ EYE_CENTER + shift
         if not 10 < origin[2] < 300:        # the fit ran away: start clean next frame
             self.pose = None
             return None
-        strip, turn = eye_strip(frame, rotation, origin, camera)
-        if strip is None:
+        view, turn = straight_view(frame, rotation, origin, camera, *EYES[1:])
+        if view is None:
             return None
-        direction = -(self.net(strip[None])[0][0].astype(np.float64) @ turn)
+        direction = to_camera(self.eyes(equalized(view)[None])[0], turn)
+        if self.nose:
+            view, turn = straight_view(frame, rotation, rotation @ NOSE[0] + shift, camera, *NOSE[1:])
+            if view is not None:
+                direction = (1 - SHARE) * direction + SHARE * to_camera(self.nose(view[None])[0], turn)
         direction /= np.linalg.norm(direction)
         gaps = [np.linalg.norm(points[list(a), :2] - points[list(b), :2], axis=1).mean() for a, b in LIDS]
         lips = np.linalg.norm(points[13, :2] - points[14, :2])

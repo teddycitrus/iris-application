@@ -205,6 +205,23 @@ def test_a_slight_head_turn_fine_tunes_the_cursor():
     assert np.linalg.norm(np.subtract(r.desk.at, (1700, 200))) < 10
 
 
+def test_clicking_a_nudged_spot_teaches_and_a_plain_blink_click_does_not():
+    r = Rig()
+    r.model.params[5] += 1.5                        # the calibration has drifted by 96 px
+    r.do((900, 600), 1.5).blinks(2, at=(900, 600))
+    assert len(r.made("click")) == 1 and r.control.learned == 0
+    before = abs(r.desk.at[0] - 900)
+    # The user sees the cursor beside the button and turns the head until it is on it.
+    r.do((900, 600), 1.5)
+    turn = -np.sign(r.desk.at[0] - 900) * (1.5 + before / 20)
+    r.do((900, 600), 1.0, head=(turn, 0))
+    assert abs(r.desk.at[0] - 900) < 12
+    r.blinks(2, at=(900, 600), head=(turn, 0))
+    assert len(r.made("click")) == 2 and r.control.learned == 1
+    r.do((1500, 300), 1.5).do((900, 600), 1.5)
+    assert abs(r.desk.at[0] - 900) < 0.5 * before
+
+
 def test_head_turning_along_with_a_look_does_not_nudge():
     r = Rig().do((300, 600), 1.5)
     for i in range(12):

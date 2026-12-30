@@ -4,14 +4,11 @@ One detector pass finds the face. After that each frame costs a single landmark
 pass on a crop placed by the previous frame, so nothing but the face is looked at.
 """
 
-from pathlib import Path
-
 import cv2
 import numpy as np
 
-from .runtime import load
+from .runtime import MODELS, load
 
-MODELS = Path(__file__).parent / "models"
 SIZE = 256            # landmark network input
 ROI_SCALE = 1.5       # crop side relative to the face box
 MIN_PRESENCE = 0.0    # logit: 0 means the network is 50% sure this is a face

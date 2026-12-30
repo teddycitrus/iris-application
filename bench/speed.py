@@ -1,6 +1,7 @@
 """Cost of every stage: latency, CPU time and memory.
 
     python -m bench.speed             all stages on a synthetic camera frame of a real photo
+    python -m bench.speed --app       the whole app at 30 frames per second (moves no cursor)
     python -m bench.speed --camera    also the live camera for 5 seconds (no frame is stored)
 
 CPU load is what the whole app would use at 30 frames per second, as a share of one core.
@@ -20,8 +21,10 @@ from iris.calibration import ScreenModel
 from iris.camera import Camera, Frame
 from iris.face import FaceTracker
 from iris.gaze import GazeEstimator
+from iris.pointer import Pointer
+from iris.runtime import data_dir
 from iris.smoothing import FixationFilter, Glide
-from iris.weights import data_dir
+from iris.tracker import Tracker
 
 PHOTO = "https://storage.googleapis.com/mediapipe-assets/portrait.jpg"
 
@@ -65,12 +68,61 @@ def bench(name, work, n=300, pause=0.004):
     return cpu
 
 
+class PhotoCamera:
+    """A webcam at 30 frames per second that sees the photo wobble a little."""
+
+    def __init__(self, frame):
+        self.frames = [np.concatenate([np.roll(frame.y, (k % 3, 2 * k), (0, 1)).ravel(),
+                                       np.roll(frame.uv, (k % 3 // 2, k), (0, 1)).ravel()]) for k in range(8)]
+        self.n, self.start = 0, time.perf_counter()
+
+    def read(self):
+        self.n += 1
+        time.sleep(max(0.0, self.start + self.n / 30 - time.perf_counter()))
+        return True, self.frames[self.n % 8]
+
+    def release(self):
+        pass
+
+
+def whole_app(device, frame, seconds=12):
+    camera = Camera()
+    camera.nv12, camera.size, camera._open = True, (1280, 720), lambda: PhotoCamera(frame)
+    tracker, model = Tracker(camera, device), ScreenModel((1920, 1200), (30, 19))
+    at = [(960, 600)]
+    pointer = Pointer((1920, 1200), move=lambda x, y: at.__setitem__(0, (int(round(x)), int(round(y)))),
+                      where=lambda: at[0]).start()
+    control = Controller(model, pointer)
+    tracker.start()
+
+    def run(duration):
+        end, n = time.perf_counter() + duration, 0
+        while time.perf_counter() < end:
+            sample = tracker.read()
+            control.update(sample, sample.t if sample else time.perf_counter())
+            n += 1
+        return n
+
+    run(3)
+    cpu, start = time.process_time(), time.perf_counter()
+    n = run(seconds)
+    took = time.perf_counter() - start
+    print(f"{device}: {n / took:.0f} frames/s, {100 * (time.process_time() - cpu) / took:.0f}% of one core, "
+          f"{memory_mb():.0f} MB", flush=True)
+    pointer.stop(), tracker.stop()
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--camera", action="store_true")
     p.add_argument("--devices", nargs="*", help="NPU, GPU, CPU (default: all present)")
+    p.add_argument("--app", action="store_true")
     args = p.parse_args()
     frame = photo_frame()
+    if args.app:
+        for device in args.devices or ("NPU", "GPU", "CPU"):
+            whole_app(device, frame)
+        return
     header = f"{'':34s}{'p50 ms':>8s}{'p95 ms':>8s}{'CPU ms':>9s}{'at 30/s':>10s}"
     for device in args.devices or ("NPU", "GPU", "CPU"):
         try:

@@ -1,11 +1,8 @@
-import io
-import pickle
-
 import numpy as np
 import pytest
 
 from fakes import PERSON, look_at
-from iris import calibration, weights
+from iris import calibration
 from iris.blinks import Gestures, Lids
 from iris.calibration import ScreenModel, condense
 from iris.camera import Frame
@@ -320,7 +317,7 @@ def test_looking_down_lowers_the_lids_but_keeps_tracking():
     assert not r[:, 0].any() and r[70:, 1].all()
 
 
-# Images and weights
+# Images
 
 def test_nv12_crop_matches_bgr():
     import cv2
@@ -341,10 +338,28 @@ def test_crops_outside_the_image_are_safe():
     assert frame.rgb(-50, -50, 40, 40)[1] == (0, 0)
 
 
-def test_weights_file_cannot_run_code():
-    class Evil:
-        def __reduce__(self):
-            return print, ("pwned",)
+# Networks
 
-    with pytest.raises(pickle.UnpicklingError):
-        weights._Unpickler(io.BytesIO(pickle.dumps(Evil())), {}).load()
+@pytest.mark.parametrize("name, shape", [("gaze_eyes", (64, 256, 3)), ("gaze_nose", (160, 224, 3))])
+def test_a_mirrored_face_looks_the_other_way(name, shape):
+    from iris.runtime import MODELS, load
+    net = load(MODELS / f"{name}.xml", "CPU")
+    image = np.random.default_rng(0).integers(60, 200, shape, np.uint8)
+    yaw, pitch = net(image[None])[0].ravel()
+    other_yaw, other_pitch = net(np.ascontiguousarray(image[:, ::-1])[None])[0].ravel()
+    assert other_yaw == pytest.approx(-yaw, abs=1e-3) and other_pitch == pytest.approx(pitch, abs=1e-3)
+    assert abs(yaw) < 1.2 and abs(pitch) < 1.2
+
+
+def test_the_virtual_camera_points_at_its_target():
+    from iris.gaze import EYES, straight_view, to_camera
+    camera = np.array([[1000, 0, 640], [0, 1000, 360], [0, 0, 1.0]])
+    target = np.array([12.0, -6.0, 55.0])
+    bgr = np.zeros((720, 1280, 3), np.uint8)
+    u, v = (camera @ target)[:2] / target[2]
+    bgr[int(v) - 2:int(v) + 3, int(u) - 2:int(u) + 3] = 255
+    view, turn = straight_view(Frame(0.0, bgr=bgr), np.eye(3), target, camera, *EYES[1:])
+    y, x = (np.array(np.nonzero(view[:, :, 0] > 100)).mean(1))
+    assert abs(x - 128) < 3 and abs(y - 32) < 3
+    # Looking straight into that camera means looking back along the line from the target to it.
+    assert np.allclose(to_camera((0.0, 0.0), turn), -target / np.linalg.norm(target))

@@ -14,9 +14,9 @@ import time
 
 import numpy as np
 
-from .weights import data_dir
+from .runtime import data_dir
 
-VERSION = 2
+VERSION = 3             # raise when the gaze networks or the parameters change: old fits are then wrong
 #          eye axis    lens   tilt        offset cm   gain        size    head turn
 NAMES = ("kx", "ky", "lens", "ax", "ay", "ox", "oy", "gx", "gy", "size", "hx", "hy")
 SPREAD = np.array([0.05, 0.05, 0.25, 0.20, 0.05, 3.0, 3.0, 0.12, 0.12, 0.05, 0.20, 0.20])

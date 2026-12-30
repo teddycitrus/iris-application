@@ -37,7 +37,7 @@ Read this before changing anything in the gaze stack. Each entry says what was t
 
 ### Gaze network
 
-18. **Other pretrained gaze networks as the front end.** Same 9 calibration samples and the same geometry, two people: FAZE encoder 2.3 deg, ETH-XGaze ResNet18 4.1, OpenVINO gaze-estimation-adas-0002 5.8. GazeFollower's public weights reached 9.1 with ridge on its 258 features. adas-0002 is the only one with a permissive licence; it was not close.
+18. **Other pretrained gaze networks as the only front end.** Same 9 calibration samples and the same geometry, two people: FAZE encoder 2.3 deg, ETH-XGaze ResNet18 4.1, OpenVINO gaze-estimation-adas-0002 5.8. GazeFollower's public weights reached 9.1 with ridge on its 258 features. adas-0002 is the only one with a permissive licence; it was not close. Superseded in part by 43: the ResNet18 is worth a lot as a second opinion.
 19. **Raw head features next to the gaze ray in a regression.** With 9 samples it doubles the error (2.6 to 6.3 deg). Rule: head position enters through geometry only.
 20. **More test-time crops** (jitter, scales, up to 10 passes). One mirrored pass gains 3 to 5%; ten passes gain nothing more.
 21. **BGR input or no histogram equalization** for the gaze network: 0.6 to 1.2 deg and 0.2 to 0.5 deg worse.
@@ -74,3 +74,11 @@ Read this before changing anything in the gaze stack. Each entry says what was t
 40. **Clicking where the cursor is when the lids close.** Right after a look the cursor is still gliding. The click belongs where it is heading.
 41. **Raising exceptions inside tkinter callbacks.** They are swallowed, and a fullscreen window without a cursor stays behind.
 42. **Editing the live calibration during a refresh.** Ignoring the dots took the error from 29 to 113 px, and it was saved. Rule: work on a copy and reject what does not fit.
+
+## Second round (Dec 29 and 30 2026)
+
+43. **Stopping at one network because it won.** Averaging in a weaker but independent one cut the error left after recentering from 88 to 70 px before any training. Rule: compare errors, not only scores; different mistakes cancel.
+44. **Training only the last layer.** Training both networks end to end for the error after calibration, on 51 instead of 15 people, took the mean error of unseen people from 172 to 115 px and the worst from 782 to 282. The head-only runs (22) had plateaued because the features were frozen, not because the data was used up.
+45. **Assuming the second network needs the whole face.** Cut down to brows and nose it was much worse at first (7.2 against 3.4 deg), but after training it beat the eye network on unseen people (120 against 133 px).
+46. **Learning from every blink click.** Those clicks sit where the estimate already was and only confirm its error. A click on a spot the user nudged the cursor to is as good as a mouse click.
+47. **Deleting the lab after the first round.** Recreating data, environment and caches cost an hour.

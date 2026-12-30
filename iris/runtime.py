@@ -1,21 +1,29 @@
-"""Thin OpenVINO wrapper: picks the most efficient device and keeps one request per model."""
+"""Where files live, and a thin OpenVINO wrapper that picks the most efficient device."""
 
 import os
 import sys
+from pathlib import Path
 
 sys.modules.setdefault("openvino_telemetry", None)      # Iris reports nothing to anyone
 
 import openvino as ov
 
+MODELS = Path(__file__).parent / "models"
 _core = None
+
+
+def data_dir():
+    """Folder for the calibration, the log and compiled models."""
+    path = Path(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/.local/share")) / "iris"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 def core():
     global _core
     if _core is None:
         _core = ov.Core()
-        cache = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~/.cache")), "iris", "cache")
-        _core.set_property({"CACHE_DIR": cache})
+        _core.set_property({"CACHE_DIR": str(data_dir() / "cache")})
     return _core
 
 

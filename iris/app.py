@@ -15,10 +15,10 @@ from .calibration import ScreenModel, condense
 from .camera import Camera
 from .nudge import Nudge
 from .pointer import Pointer
+from .runtime import data_dir
 from .smoothing import FixationFilter
 from .speech import Speech
 from .tracker import Tracker
-from .weights import data_dir
 
 MOUTH_OPEN = 0.09           # lip gap over mouth width
 MOUTH_HOLD = 1.5            # seconds
@@ -48,6 +48,7 @@ class Controller:
         self.wants = None           # "refresh" or "calibrate", handled by the main loop
         self._rays = deque(maxlen=40)
         self._latched = None
+        self._placed = None         # gaze rays from just before a click on a nudged spot
         self._last_click = self._last_scroll = -10.0
         self._mouth_since = None
         self._closed_since = None
@@ -103,6 +104,7 @@ class Controller:
             return
         if sample.closed.any() and self._latched is None:
             self._latched = self.pointer.heading()      # where the user was aiming before the lids moved
+            self._placed = self._recent(t) if self.nudge and self.nudge.active else None
         if sample.steady:
             self._rays.append((t, sample.direction, sample.pose))
         self._learn(t, in_use)
@@ -172,6 +174,10 @@ class Controller:
         self._return()
         self.out.click(button)
         self._last_click = t
+        # The user put the cursor on this spot by hand, or rather by head, so they looked at it.
+        # A click without a nudge teaches nothing: it would only confirm its own error.
+        if self._placed and self._latched is not None:
+            self._teach(self._placed, self._latched)
         log(f"{name} at {self.out.cursor()}")
 
     def _long_closure(self, sample, t):
@@ -218,15 +224,20 @@ class Controller:
         """A click with the real mouse shows where the user is looking: use it to stay calibrated."""
         down = self.out.left_button_down() and not self.dragging
         clicked, self._pressed = down and not self._pressed, down
-        if not clicked or not in_use:
+        if clicked and in_use:
+            self._teach(self._recent(t), self.out.cursor())
+
+    def _recent(self, t):
+        return [(d, o) for s, d, o in self._rays if 0.0 < t - s < 0.5]
+
+    def _teach(self, rays, spot):
+        if len(rays) < 4:
             return
-        rays = [(d, o) for s, d, o in self._rays if 0.0 < t - s < 0.5]
-        if len(rays) >= 4:
-            d, o, _ = condense(rays)
-            if self.model.add_click(d, o, np.array(self.out.cursor(), float)):
-                self.learned += 1
-                if self.learned % 5 == 0:
-                    self.model.save()
+        d, o, _ = condense(rays)
+        if self.model.add_click(d, o, np.array(spot, float)):
+            self.learned += 1
+            if self.learned % 5 == 0:
+                self.model.save()
 
 
 def calibrate(tracker, px, cm, model=None):
@@ -243,7 +254,7 @@ def run(args):
     log(f"Screen {px[0]}x{px[1]} px, {cm[0]:.0f}x{cm[1]:.0f} cm")
     model = None if args.calibrate else ScreenModel.load(px)
     tracker = Tracker(Camera(args.camera))
-    log(f"Networks on {tracker.gaze.net.device}")
+    log(f"Networks on {tracker.gaze.device}")
     speech = None if args.no_speech else Speech(log=log)
     if speech:
         log(f"Dictation: {speech.name or 'unavailable'}")
@@ -308,7 +319,7 @@ def loop(tracker, model, speech, px, cm, args):
         pointer.stop()
         if control.learned:
             model.save()
-            log(f"Learned from {control.learned} mouse clicks")
+            log(f"Learned from {control.learned} clicks")
 
 
 def main(argv=None):
