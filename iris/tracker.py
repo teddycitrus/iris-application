@@ -10,7 +10,7 @@ from .face import FaceTracker
 from .gaze import GazeEstimator
 
 # t: capture time; steady: False around blinks, when the gaze is not to be trusted; the rest as in Gaze
-Sample = namedtuple("Sample", "t direction pose openness closed steady")
+Sample = namedtuple("Sample", "t direction pose openness closed steady dip blinked", defaults=(False, 0.0))
 
 
 AWAY = 2.0              # seconds without a face after which the app only checks now and then
@@ -57,7 +57,7 @@ class Tracker:
         self._seen = time.perf_counter()
         self.lids.update(gaze.openness, frame.t)
         return Sample(frame.t, gaze.direction, gaze.pose, gaze.openness, self.lids.closed.copy(),
-                      self.lids.steady(frame.t))
+                      self.lids.steady(frame.t), self.lids.dip, self.lids.blinked)
 
 
 class TrackerThread:

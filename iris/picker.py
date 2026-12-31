@@ -51,7 +51,7 @@ class Picker:
         self._rest = None           # when the eyes came to rest
         self._asked = None          # where the running or last lookup was made
         self._blocked = None        # (point, until): nothing is looked up near here for now
-        self._since = self._shown = 0
+        self._since = self._shown = self._offered = 0
 
     @property
     def busy(self):
@@ -101,6 +101,11 @@ class Picker:
         order = sorted(near, key=lambda i: (round(i.target[1] / max(height, 1)), i.target[0]))
         first = order.index(near[0])
         self.items, self.at, self._shown, self._since = order[first:] + order[:first], 0, 0, t
+        self._offered = t
+
+    def selected_for(self, t):
+        """Seconds since the outlines appeared."""
+        return t - self._offered if self.items else 0.0
 
     def choose(self, t):
         """The item meant by a blink that starts now."""

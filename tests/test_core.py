@@ -283,12 +283,13 @@ def test_glide_arrives_without_overshoot_at_any_rate():
 
 # Lids and gestures
 
-def play(script, fps=30):
-    """script: (closed, seconds) steps. Returns [(time, event)]."""
-    g, out, t = Gestures(), [], 0.0
+def play(script, fps=30, **k):
+    """Runs (which lids are shut, seconds) through the real lid tracker. Returns (time, event)."""
+    lids, g, out, t = Lids(), Gestures(), [], 0.0
     for closed, seconds in script:
         for _ in range(round(seconds * fps)):
-            out += [(t, e) for e in g.update(closed, t)]
+            lids.update(np.where(closed, 0.1, 0.9), t)
+            out += [(t, e) for e in g.update(lids.closed, t, lids.dip, lids.blinked)]
             t += 1 / fps
     return out
 
@@ -310,8 +311,76 @@ def test_double_blink_is_reported_quickly():
     assert e == "blink-2" and t < 1.6 + 0.45
 
 
-def test_flickers_and_slow_pairs_do_not_click():
-    assert "blink-2" not in names([(OPEN, 1), (BOTH, 0.06), (OPEN, 0.2), (BOTH, 0.2), (OPEN, 1)])
+def natural(times, lowest=0.2, fps=30, wide=0.055, end=3.0, base=1.0):
+    """Events for blinks at these times that look like real ones: a smooth dip, seldom fully shut."""
+    x, g, out = Lids(), Gestures(), []
+    for i in range(round(end * fps)):
+        t = i / fps
+        level = base * (1 - (1 - lowest) * max(np.exp(-((t - c) / wide) ** 2) for c in times))
+        x.update((0.8 * level, 0.76 * level), t)
+        out += g.update(x.closed, t, x.dip, x.blinked)
+    return out
+
+
+@pytest.mark.parametrize("fps", [20, 30])
+def test_quick_natural_double_blinks_count_at_any_camera_speed(fps):
+    for start in np.arange(1.5, 1.55, 0.01):        # wherever the frames happen to fall
+        for pause in (0.25, 0.32, 0.40):
+            assert natural([start, start + pause], fps=fps) == ["blink-2"], (start, pause)
+    assert natural([1.5], fps=fps) == ["blink-1"]
+    assert natural([1.5, 1.8, 2.1], fps=fps) == ["blink-3"]
+
+
+def test_small_dips_and_looking_down_are_no_blinks():
+    assert natural([1.5, 1.8], lowest=0.72) == []
+    x, g, out = Lids(), Gestures(), []
+    for i in range(150):                            # down for a second, as when reading the taskbar
+        x.update(np.array([0.8, 0.8]) * (0.55 if 60 <= i < 90 else 1), i / 30)
+        out += g.update(x.closed, i / 30, x.dip, x.blinked)
+    assert out == []
+
+
+def test_practice_learns_how_deep_and_how_close_the_blinks_are():
+    from iris.blinks import DEPTH, Practice
+    x, p = Lids(), Practice()
+    x.depth = Practice.LOOSE
+    centers = [1.5 + 1.5 * k + d for k in range(5) for d in (0, 0.42)]
+    for i in range(300):
+        level = 1 - 0.55 * max(np.exp(-((i / 30 - c) / 0.055) ** 2) for c in centers)
+        x.update(np.array([0.8, 0.8]) * level, i / 30)
+        done = p.update(x.dip, x.blinked, i / 30)
+    r = p.result()
+    assert done == 5 and 0.30 <= r["depth"] <= 0.42 and 0.3 < r["gap"] <= 0.5
+    assert Practice().result() is None
+
+
+def test_the_practice_step_counts_and_restores_the_tracker(monkeypatch):
+    from iris import calibrate
+    from iris.blinks import DEPTH
+    fake = type("Tracker", (), {"lids": Lids()})()
+    window = calibrate.CalibrationWindow(fake, PX, CM, lambda m: None)
+    window.canvas = type("Canvas", (), {"__getattr__": lambda self, name: lambda *a, **k: None})()
+    steps, x, found = window._practice(), Lids(), None
+    next(steps)
+    assert fake.lids.depth < DEPTH
+    try:
+        for i in range(400):
+            level = 1 - 0.8 * max(np.exp(-((i / 30 - c) / 0.055) ** 2) for k in range(6) for c in (1.5 + 1.5 * k, 1.8 + 1.5 * k))
+            x.update(np.array([0.8, 0.8]) * level, i / 30)
+            window.lids.append((x.dip, x.blinked, i / 30))
+            next(steps)
+    except StopIteration as e:
+        found = e.value
+    assert found and fake.lids.depth == DEPTH
+    model = ScreenModel(PX, CM).fit(grid(3))
+    model.blink = found
+    monkeypatch.setattr(calibrate, "BLINK_TIME", 0.0)       # nobody blinks: go on with the usual settings
+    with pytest.raises(StopIteration) as stop:
+        next(window._practice())
+    assert stop.value.value is None
+
+
+def test_slow_pairs_do_not_click():
     assert names([(OPEN, 1), (BOTH, 0.2), (OPEN, 0.8), (BOTH, 0.2), (OPEN, 1)]) == ["blink-1", "blink-1"]
 
 

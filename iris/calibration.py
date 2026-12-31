@@ -102,6 +102,7 @@ class ScreenModel:
         self.error_px = None
         self.eyes_open = None   # usual lid gap of each eye, cm
         self.distance = None
+        self.blink = None       # how this user blinks: {"depth", "gap"}
         self.network = None     # which gaze network the samples came from
 
     def to_cm(self, px):
@@ -148,7 +149,7 @@ class ScreenModel:
             "facing": self.facing.tolist(),
             "noise_px": np.asarray(self.noise_px).tolist(), "error_px": self.error_px,
             "eyes_open": None if self.eyes_open is None else np.asarray(self.eyes_open).tolist(),
-            "distance": self.distance, "network": self.network, "samples": pack(self.samples), "clicks": pack(self.clicks),
+            "distance": self.distance, "network": self.network, "blink": self.blink, "samples": pack(self.samples), "clicks": pack(self.clicks),
         }
         path = path or default_path()
         tmp = path.with_suffix(".tmp")
@@ -168,6 +169,7 @@ class ScreenModel:
             m.params, m.facing = np.array(data["params"]), np.array(data["facing"])
             m.noise_px = np.array(data["noise_px"])
             m.error_px, m.distance, m.network = data["error_px"], data["distance"], network
+            m.blink = data.get("blink")
             m.eyes_open = None if data["eyes_open"] is None else np.array(data["eyes_open"])
             m.samples, m.clicks = unpack(data["samples"]), unpack(data["clicks"])
             return m

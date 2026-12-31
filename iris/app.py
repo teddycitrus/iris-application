@@ -9,7 +9,7 @@ from collections import deque
 import numpy as np
 
 from . import desktop, settings
-from .blinks import Gestures
+from .blinks import DEPTH, GAP, Gestures
 from .calibrate import CalibrationWindow
 from .calibration import ScreenModel, condense
 from .camera import Camera
@@ -25,6 +25,8 @@ from .tracker import Tracker
 
 REFRESH_HOLD = 4.0          # eyes closed this long: refresh the calibration instead of pausing
 CLICK_COOLDOWN = 0.6
+RESTED = 0.4                # seconds on one spot before a blink counts as a click; people blink while looking around
+SELECTED = 0.3              # the same for an outlined item
 FACE_GONE = 1.0             # seconds without a face after which a drag is let go
 SCROLL_ZONE = 0.30          # top and bottom share of the screen where a right wink scrolls
 SCROLL_STEP, SCROLL_EVERY = 100, 0.3
@@ -57,6 +59,8 @@ class Controller:
         self._looked = []           # gaze rays from when the buttons around them were looked up
         self._last_click = self._last_scroll = -10.0
         self._closed_since = None
+        self._arrived = 0.0         # when the eyes came to rest where they are
+        self._meant = False         # the blinks under way began after a rest, so they are on purpose
         self.gaze = None            # estimate of this frame before any smoothing, for the test view
         self._stage = 0
         self._lost = None           # no face since
@@ -99,13 +103,15 @@ class Controller:
             return
         self._lost = None
         self._long_closure(sample, t)
-        events = self.gestures.update(sample.closed, t)
+        events = self.gestures.update(sample.closed, t, sample.dip, sample.blinked)
         if self.paused:
             self.drop()
             self.pointer.rest()
             self.release()
             return
-        if sample.closed.any() and self._latched is None:
+        if (sample.dip or sample.closed.any()) and self._latched is None:
+            self._meant = self.picker.selected_for(t) >= SELECTED if self.picker and self.picker.current \
+                else t - self._arrived >= RESTED
             self._chosen = self.picker.choose(t) if self.picker else None
             # where the user was aiming before the lids moved
             self._latched = tuple(self._chosen.target) if self._chosen else self.pointer.heading()
@@ -133,6 +139,8 @@ class Controller:
         if self.nudge and (self.filter.t is None or t - self.filter.t > self.filter.GAP):
             self.nudge.reset()
         point = self.filter(xy, t)
+        if self.filter.saccade or self.filter.age == 1:
+            self._arrived = t
         if self.nudge:
             point = self.nudge(point, self.filter.saccade, sample.pose[3:], t)
         spot = self._pick(point, t) if self.picker and not self.dragging else None
@@ -179,6 +187,8 @@ class Controller:
                 self.dragging = True
                 self.out.tone((660, 60))
                 log("Picked up; a double blink drops")
+            elif action in ("left_click", "right_click") and not self._meant:
+                pass
             elif action == "left_click" and ready:
                 self._click(desktop.LEFT, "Left click", t)
             elif action == "right_click" and ready:
@@ -287,11 +297,17 @@ def run(args):
             model = calibrate(tracker, px, cm)
         if model is None:
             return 0
-        tracker.lids.usual = model.eyes_open
         loop(tracker, model, px, cm, args)
         return 0
     finally:
         tracker.stop()
+
+
+def know_lids(tracker, control, model):
+    """Use what the calibration learned about this user's eyes and blinks."""
+    tracker.lids.usual = model.eyes_open
+    blink = model.blink or {"depth": DEPTH, "gap": GAP}
+    tracker.lids.depth, control.gestures.gap = blink["depth"], blink["gap"]
 
 
 def reach(model):
@@ -311,6 +327,7 @@ def loop(tracker, model, px, cm, args):
         finder, outline = Finder(px, log).start(), Outline().start()
     control = Controller(model, pointer, actions=settings.bindings(chosen, log), nudge=args.nudge,
                          picker=picker, finder=finder, outline=outline)
+    know_lids(tracker, control, model)
     panel = Panel(px).start() if args.show else None
     quit_now = []
     keys = desktop.Hotkeys({
@@ -331,7 +348,8 @@ def loop(tracker, model, px, cm, args):
             now = time.perf_counter()
             control.update(sample, sample.t if sample else now)
             if panel:
-                panel.update(control.gaze, desktop.cursor(), tracker.gaze if sample else None, now)
+                panel.update(control.gaze, desktop.cursor(), tracker.gaze if sample else None, now,
+                             bool(sample and sample.blinked))
             if control.wants:
                 if panel:
                     panel.hide()
@@ -344,7 +362,7 @@ def loop(tracker, model, px, cm, args):
                     control.filter = FixationFilter(model.noise_px)
                     if picker:
                         picker.radius = reach(model)
-                    tracker.lids.usual = model.eyes_open
+                    know_lids(tracker, control, model)
                 control.wants = None
                 report, cpu = time.perf_counter(), time.process_time()
                 tracker.frames, tracker.busy = 0, 0.0

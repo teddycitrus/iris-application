@@ -130,9 +130,10 @@ What happens to every frame, in order:
 3. Head pose comes from 16 points on the eye corners and nose. It says where the eyes are and how the head is turned, and never moves the cursor by itself.
 4. The eyes are cut out as seen from straight ahead at 60 cm: 160x96 around each eye, and a 256x64 strip with both. The first network reads one eye at a time and says how much to trust it, so an eye hidden by a turned head counts less. The strip network adds 40%. Without an NPU or GPU only the first one runs.
 5. The gaze ray is intersected with the screen plane, using the twelve numbers calibration found for you.
-6. The fixation filter averages the current resting point (up to 75 samples). It restarts when recent samples disagree with older ones by more than chance, measured in units of your own noise, and at least two samples must agree. After 2 s on one point it no longer creeps downwards, because lids droop while staring.
-7. When the eyes have rested for 0.35 s, a second thread asks Windows what can be clicked around that point. Title bars that programs draw themselves are measured pixel by pixel with hit tests. One item is selected at once. Several take turns for 1.25 s each, starting with the nearest, for three rounds. Looking away ends it.
-8. The pointer thread glides the real cursor there at 120 Hz and sleeps while it rests.
+6. A blink is a quick dip and rise of both lids, measured against where they were a moment before, so it counts even when no frame shows the eye shut. How deep and how close together is learned from you. Clicks need the eyes to have rested for 0.4 s first, or an item to have been outlined for 0.3 s, because people blink while they look around.
+7. The fixation filter averages the current resting point (up to 75 samples). It restarts when recent samples disagree with older ones by more than chance, measured in units of your own noise, and at least two samples must agree. After 2 s on one point it no longer creeps downwards, because lids droop while staring.
+8. When the eyes have rested for 0.35 s, a second thread asks Windows what can be clicked around that point. Title bars that programs draw themselves are measured pixel by pixel with hit tests. One item is selected at once. Several take turns for 1.25 s each, starting with the nearest, for three rounds. Looking away ends it.
+9. The pointer thread glides the real cursor there at 120 Hz and sleeps while it rests.
 
 ```mermaid
 sequenceDiagram
@@ -253,7 +254,7 @@ The first run opens the calibration. After that Iris starts straight away with t
 
 ### Calibration
 
-Follow the dot with your eyes. When asked, keep looking at it and turn your head in a slow circle, then lean back and forward. At the end Iris shows five test dots, where it thought you were looking, and the average error. A poor result repeats by itself and says what is probably wrong.
+Follow the dot with your eyes. When asked, keep looking at it and turn your head in a slow circle, then lean back and forward. Last, double blink a few times the way you naturally do. At the end Iris shows five test dots, where it thought you were looking, and the average error. A poor result repeats by itself and says what is probably wrong.
 
 Refresh whenever the cursor has drifted, for example after changing how you sit. Clicking things with the real mouse and picking outlined buttons do the same job without being asked. A blink click on nothing in particular teaches nothing, because it would only confirm its own error.
 
@@ -304,8 +305,10 @@ What is left is mostly drift: people shift in their seats after calibrating. Lea
 | | false clicks per hour | wait after the last blink |
 |---|---|---|
 | Iris 2.0 | 127 | 1.25 s |
-| double blink | 19 | 0.35 s |
+| double blink | 32 | 0.35 s |
 | `--click long` | 0 (none in 62 minutes) | none |
+
+Natural double blinks recognised: 91% at 30 frames per second and 84% at 20, worst person 80% and 50%. The version before took 44%, and none from the worst person. These are real single blinks of the same people, repeated 0.24 to 0.45 s later, with the usual settings and not ones learned from the person.
 
 **Cost.** Intel Core Ultra 7 258V on battery, 1280x720, face in view, without the button search. The webcam driver adds 5 to 8% of a core.
 

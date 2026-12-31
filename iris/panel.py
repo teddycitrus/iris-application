@@ -39,6 +39,7 @@ class Panel(Overlay):
         self.path = deque()             # (time, x, y) of the estimates
         self._times = deque(maxlen=30)
         self._drawn = 0.0
+        self._blink = -10.0             # when the last blink was counted
         self._image = None
         self.width = 2 * EYE[0] + 3 * PAD
         self.map = self.width - 2 * PAD, round((self.width - 2 * PAD) * screen[1] / screen[0])
@@ -47,9 +48,10 @@ class Panel(Overlay):
         self._image = None
         self._changed()
 
-    def update(self, gaze, cursor, eyes, now):
+    def update(self, gaze, cursor, eyes, now, blinked=False):
         """`gaze`: estimate in px or None; `eyes`: the gaze estimator, or None without a face."""
         self._times.append(now)
+        self._blink = now if blinked else self._blink
         if gaze is not None:
             self.path.append((now, *gaze))
             x, y = (np.clip(gaze, 0, self.screen - 1) // CELL).astype(int)
@@ -72,6 +74,8 @@ class Panel(Overlay):
             for i, (view, share) in enumerate(((eyes.views[1], eyes.weight[1]), (eyes.views[0], eyes.weight[0]))):
                 x = PAD + i * (EYE[0] + PAD)
                 out[PAD:PAD + EYE[1], x:x + EYE[0]] = cv2.resize(cv2.cvtColor(view[:, ::-1], cv2.COLOR_RGB2BGR), EYE)
+                if self._times and self._times[-1] - self._blink < 0.4:        # a counted blink lights up the frame
+                    cv2.rectangle(out, (x, PAD), (x + EYE[0] - 1, PAD + EYE[1] - 1), ACCENT, 3)
                 y = PAD + EYE[1] + 5
                 cv2.rectangle(out, (x, y), (x + round(EYE[0] * share), y + 3), ACCENT, -1)
         else:

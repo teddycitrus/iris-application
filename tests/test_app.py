@@ -8,6 +8,7 @@ import pytest
 from fakes import PERSON, FakeDesktop, look_at
 from iris import settings
 from iris.app import Controller
+from iris.blinks import Lids
 from iris.calibration import ScreenModel
 from iris.picker import Item, Picker
 from iris.pointer import Pointer
@@ -70,7 +71,7 @@ class Rig:
     def __init__(self, click="double", nudge=False, buttons=None):
         self.model = ScreenModel(PX, CM)
         self.model.params = PERSON.copy()
-        self.desk, self.t = FakeDesktop(), 0.0
+        self.desk, self.t, self.lids = FakeDesktop(), 0.0, Lids()
         self.pointer = FakePointer(self.desk)
         self.control = Controller(self.model, self.pointer, out=self.desk, nudge=nudge,
                                   actions=settings.bindings({**settings.DEFAULTS, "left_click": f"{click} blink"}))
@@ -83,7 +84,8 @@ class Rig:
         cm = (PX[0] / 2 - at[0]) * CM[0] / PX[0], at[1] * CM[1] / PX[1]
         for _ in range(round(seconds * 30)):
             closed = np.array(closed)
-            s = Sample(self.t, look_at(cm, o), o, np.ones(2), closed, not closed.any()) if face else None
+            x = self.lids.update(np.where(closed, 0.1, 0.9), self.t)
+            s = Sample(self.t, look_at(cm, o), o, np.ones(2), x.closed.copy(), x.steady(self.t), x.dip, x.blinked) if face else None
             self.control.update(s, self.t)
             self.t += 1 / 30
         return self

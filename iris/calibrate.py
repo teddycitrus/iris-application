@@ -7,6 +7,7 @@ from collections import deque
 
 import numpy as np
 
+from .blinks import Practice
 from .calibration import ScreenModel, condense
 from .tracker import TrackerThread
 
@@ -20,6 +21,7 @@ SETTLE = 0.40           # seconds ignored after it lands, while the eyes catch u
 COLLECT = 0.70          # shortest time samples are taken for
 SAMPLES = 12            # and the fewest samples accepted
 PATIENCE = 4.0          # seconds after which a dot without enough samples is skipped
+BLINKS, BLINK_TIME = 5, 20.0     # double blinks to practise, and seconds after which it goes on without
 HEAD_TIME = 7.0
 LEAN_TIME = 8.0         # people sit back after calibrating, and that shifts everything unless it was seen
 SPEED = 300             # px per second of the moving dot on a 1920 px wide screen
@@ -94,6 +96,7 @@ class CalibrationWindow:
         self.scale = screen_px[1] / 1080
         self.inbox = deque(maxlen=600)
         self.latest = None
+        self.lids = deque(maxlen=300)   # (dip, blinked, time) of every frame
         self.seen = 0.0
         self.key = None
         self.model = None
@@ -147,6 +150,7 @@ class CalibrationWindow:
             self.latest = None
             return
         self.latest, self.seen = sample, time.perf_counter()
+        self.lids.append((sample.dip, sample.blinked, sample.t))
         if sample.steady:
             self.inbox.append(sample)
 
@@ -252,7 +256,32 @@ class CalibrationWindow:
                 self.log(f"Calibration: {model.error_px:.0f} px mean error on {len(result[1])} unseen dots, "
                          f"scatter {model.noise_px[0]:.0f} x {model.noise_px[1]:.0f} px")
             if not (yield from self._result(result)):
+                self.model.blink = yield from self._practice()
                 return
+
+    def _practice(self):
+        """A few double blinks, so that the ones to come are recognised the way this user makes them."""
+        practice, lids = Practice(), getattr(self.tracker, "lids", None)
+        usual = lids and lids.depth
+        if lids:
+            lids.depth = Practice.LOOSE
+        self.at, self.key, done, t0 = self.px / 2, None, 0, time.perf_counter()
+        self.lids.clear()
+        while done < BLINKS and time.perf_counter() - t0 < BLINK_TIME and self.key not in ("space", "return"):
+            while self.lids:
+                done = practice.update(*self.lids.popleft())
+            self.canvas.delete("all")
+            self._dot(self.at, done / BLINKS)
+            self._text("Double blink the way you naturally would, a few times", self.px[1] * 0.62)
+            self._text(f"{done} of {BLINKS}", self.px[1] * 0.69, 30)
+            self._text("Space  skip", self.px[1] * 0.77, 16, HINT)
+            yield
+        if lids:
+            lids.depth = usual
+        found = practice.result()
+        self.log(f"Blinks: learned from {done}, depth {found['depth']:.2f}, pause up to {found['gap']:.2f} s" if found
+                 else f"Blinks: only {done} double blinks seen, using the usual settings")
+        return found
 
     def _why(self, model):
         """The most likely physical reason for a poor result."""

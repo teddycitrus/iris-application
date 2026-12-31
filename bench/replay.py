@@ -264,7 +264,7 @@ def relid(rows, usual=None):
     for t, s in rows:
         if s is not None:
             lids.update(s.openness, t)
-            s = s._replace(closed=lids.closed.copy(), steady=lids.steady(t))
+            s = s._replace(closed=lids.closed.copy(), steady=lids.steady(t), dip=lids.dip, blinked=lids.blinked)
         out.append((t, s))
     return out
 
