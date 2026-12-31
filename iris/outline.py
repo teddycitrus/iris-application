@@ -9,7 +9,7 @@ from .desktop import gdi32, kernel32, user32
 MARGIN = 8
 CLEAR, SHADOW, ACCENT, OTHER = 0xFF00FF, 0x201C19, 0xFFB35F, 0xC8BDB0      # 0xBBGGRR; the first is see-through
 EX_STYLE = 0x00080000 | 0x00000020 | 0x00000008 | 0x00000080 | 0x08000000     # layered, click-through, topmost, tool, no focus
-POPUP, COLOR_KEY, NO_ACTIVATE, HIDE, HOLLOW = 0x80000000, 1, 0x0010 | 0x0040, 0, 5
+POPUP, COLOR_KEY, ALPHA, NO_ACTIVATE, HIDE, HOLLOW = 0x80000000, 1, 2, 0x0010 | 0x0040, 0, 5
 WM_PAINT, WM_CLOSE, WM_DESTROY, WM_CHANGE = 0x000F, 0x0010, 0x0002, 0x8001
 
 LRESULT = ctypes.c_ssize_t
@@ -49,44 +49,44 @@ gdi32.RoundRect.argtypes = (wintypes.HDC,) + (ctypes.c_int,) * 6
 kernel32.GetModuleHandleW.argtypes, kernel32.GetModuleHandleW.restype = (wintypes.LPCWSTR,), wintypes.HMODULE
 
 
-class Outline:
-    """One window around all outlined items. It is drawn only when something changes."""
+class Overlay:
+    """A window on its own thread that never takes a click or the focus. Redrawn only when told to."""
 
-    def __init__(self):
-        self._want = self._shown = None         # (rects, index of the selected one)
-        self._origin = 0, 0
+    def __init__(self, key=None, alpha=255):
+        self._key, self._alpha = key, alpha
         self._window = None
         self._ready = threading.Event()
-        self._thread = threading.Thread(target=self._run, name="outline", daemon=True)
+        self._thread = threading.Thread(target=self._run, name=type(self).__name__.lower(), daemon=True)
 
     def start(self):
         self._thread.start()
         self._ready.wait(2.0)
         return self
 
-    def show(self, rects, selected):
-        self._set((tuple(rects), selected))
-
-    def hide(self):
-        self._set(None)
-
     def stop(self):
         if self._window:
             user32.PostMessageW(self._window, WM_CLOSE, 0, 0)
         self._thread.join(timeout=1.0)
 
-    def _set(self, want):
-        if want != self._want and self._window:
-            self._want = want
+    def _changed(self):
+        if self._window:
             user32.PostMessageW(self._window, WM_CHANGE, 0, 0)
+
+    def _box(self):
+        """(left, top, right, bottom) of the window now, or None to hide it. Called before drawing."""
+        raise NotImplementedError
+
+    def _draw(self, dc, area):
+        raise NotImplementedError
 
     def _run(self):
         self._proc = WNDPROC(self._message)             # kept, or it is freed while Windows still calls it
         instance = kernel32.GetModuleHandleW(None)
-        name = f"IrisOutline{id(self)}"
+        name = f"Iris{type(self).__name__}{id(self)}"
         user32.RegisterClassW(ctypes.byref(_Class(proc=self._proc, instance=instance, name=name)))
         self._window = user32.CreateWindowExW(EX_STYLE, name, "Iris", POPUP, 0, 0, 1, 1, None, None, instance, None)
-        user32.SetLayeredWindowAttributes(self._window, CLEAR, 0, COLOR_KEY)
+        flags = (0 if self._key is None else COLOR_KEY) | (ALPHA if self._alpha < 255 or self._key is None else 0)
+        user32.SetLayeredWindowAttributes(self._window, self._key or 0, self._alpha, flags)
         self._ready.set()
         msg = wintypes.MSG()
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
@@ -95,19 +95,19 @@ class Outline:
 
     def _message(self, window, message, a, b):
         if message == WM_CHANGE:
-            self._shown = self._want
-            if self._shown is None:
+            box = self._box()
+            if box is None:
                 user32.ShowWindow(window, HIDE)
             else:
-                rects = self._shown[0]
-                left, top = (min(r[i] for r in rects) - MARGIN for i in (0, 1))
-                right, bottom = (max(r[i] for r in rects) + MARGIN for i in (2, 3))
-                self._origin = left, top
+                left, top, right, bottom = box
                 user32.SetWindowPos(window, wintypes.HWND(-1), left, top, right - left, bottom - top, NO_ACTIVATE)
                 user32.InvalidateRect(window, None, False)
             return 0
         if message == WM_PAINT:
-            self._draw(window)
+            paint = _Paint()
+            dc = user32.BeginPaint(window, ctypes.byref(paint))
+            self._draw(dc, paint.rect)
+            user32.EndPaint(window, ctypes.byref(paint))
             return 0
         if message == WM_CLOSE:
             user32.DestroyWindow(window)
@@ -117,22 +117,48 @@ class Outline:
             return 0
         return user32.DefWindowProcW(window, message, a, b)
 
-    def _draw(self, window):
-        paint = _Paint()
-        dc = user32.BeginPaint(window, ctypes.byref(paint))
+
+class Outline(Overlay):
+    """One window around all outlined items."""
+
+    def __init__(self):
+        super().__init__(key=CLEAR)
+        self._want = self._shown = None         # (rects, index of the selected one)
+        self._origin = 0, 0
+
+    def show(self, rects, selected):
+        self._set((tuple(rects), selected))
+
+    def hide(self):
+        self._set(None)
+
+    def _set(self, want):
+        if want != self._want:
+            self._want = want
+            self._changed()
+
+    def _box(self):
+        self._shown = self._want
+        if self._shown is None:
+            return None
+        rects = self._shown[0]
+        self._origin = left, top = tuple(min(r[i] for r in rects) - MARGIN for i in (0, 1))
+        return left, top, *(max(r[i] for r in rects) + MARGIN for i in (2, 3))
+
+    def _draw(self, dc, area):
         clear = gdi32.CreateSolidBrush(CLEAR)
-        user32.FillRect(dc, ctypes.byref(paint.rect), clear)
+        user32.FillRect(dc, ctypes.byref(area), clear)
         gdi32.DeleteObject(clear)
-        if self._shown:
-            rects, selected = self._shown
-            gdi32.SelectObject(dc, gdi32.GetStockObject(HOLLOW))
-            for i in sorted(range(len(rects)), key=lambda i: i == selected):        # the selected one on top
-                inner, outer = (4, 8) if i == selected else (2, 4)
-                for width, color in ((outer, SHADOW), (inner, ACCENT if i == selected else OTHER)):
-                    pen = gdi32.CreatePen(0, width, color)
-                    old = gdi32.SelectObject(dc, pen)
-                    x, y = self._origin
-                    gdi32.RoundRect(dc, rects[i][0] - x - 2, rects[i][1] - y - 2, rects[i][2] - x + 3, rects[i][3] - y + 3, 10, 10)
-                    gdi32.SelectObject(dc, old)
-                    gdi32.DeleteObject(pen)
-        user32.EndPaint(window, ctypes.byref(paint))
+        if not self._shown:
+            return
+        rects, selected = self._shown
+        gdi32.SelectObject(dc, gdi32.GetStockObject(HOLLOW))
+        for i in sorted(range(len(rects)), key=lambda i: i == selected):        # the selected one on top
+            inner, outer = (4, 8) if i == selected else (2, 4)
+            for width, color in ((outer, SHADOW), (inner, ACCENT if i == selected else OTHER)):
+                pen = gdi32.CreatePen(0, width, color)
+                old = gdi32.SelectObject(dc, pen)
+                x, y = self._origin
+                gdi32.RoundRect(dc, rects[i][0] - x - 2, rects[i][1] - y - 2, rects[i][2] - x + 3, rects[i][3] - y + 3, 10, 10)
+                gdi32.SelectObject(dc, old)
+                gdi32.DeleteObject(pen)

@@ -9,7 +9,6 @@ authors = [{ name = "teddycitrus" }]
 dependencies = ["numpy>=1.26", "opencv-python>=4.9", "openvino>=2024.4", "comtypes>=1.4; sys_platform == 'win32'"]
 
 [project.optional-dependencies]
-vosk = ["vosk", "sounddevice"]
 dev = ["pytest"]
 
 [project.scripts]

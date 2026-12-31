@@ -42,7 +42,7 @@ class FakeTracker:
         d = look_at(cm, pose, self.params)
         self.ar = 0.6 * self.ar + 0.8 * self.rng.normal(0, self.noise, 2)
         d = d + [self.ar[0], self.ar[1], 0]
-        return Sample(t, d / np.linalg.norm(d), pose, np.array([0.9, 0.9]), np.array([False, False]), True, 0.0)
+        return Sample(t, d / np.linalg.norm(d), pose, np.array([0.9, 0.9]), np.array([False, False]), True)
 
 
 class FakeDesktop:
@@ -68,9 +68,6 @@ class FakeDesktop:
 
     def alt_tab(self):
         self.log.append(("alt_tab",))
-
-    def type_text(self, text):
-        self.log.append(("type", text))
 
     def tone(self, *notes):
         self.log.append(("tone",))

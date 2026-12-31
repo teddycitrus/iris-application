@@ -25,6 +25,7 @@ LEAN_TIME = 8.0         # people sit back after calibrating, and that shifts eve
 SPEED = 300             # px per second of the moving dot on a 1920 px wide screen
 LAGS = np.arange(0.0, 0.31, 0.05)       # seconds the eyes and the camera may trail the dot
 GIVE_UP = 60.0          # seconds without a face after which the window closes instead of covering the screen
+DIM = 24.0              # frames per second; the camera slows down below this when it lacks light
 GOOD_PX, POOR_PX = 130, 220     # on a 1920 px wide screen
 
 BG, DOT, RING, HINT, TEXT, ACCENT = "#17191c", "#ffffff", "#4f5661", "#949dab", "#d5d9df", "#5fb3ff"
@@ -71,6 +72,7 @@ def fit_session(px, cm, track, followed, visits, moves, checks):
     everyone = followed + [s for _, seen in visits + checks for s in seen]
     model.eyes_open = np.median([s.openness for s in everyone], 0)
     model.distance = float(np.median([s.pose[2] for s in everyone]))
+    model.rate = 1 / float(np.median(np.diff([s.t for s in followed])))
     return model, found
 
 
@@ -255,6 +257,8 @@ class CalibrationWindow:
     def _why(self, model):
         """The most likely physical reason for a poor result."""
         across = abs(np.degrees(np.median([np.arctan2(o[0], o[2]) for _, o, _, _ in model.samples])))
+        if model.rate < DIM:
+            return "Your face is too dark for the camera. Put a light in front of you, not behind."
         if model.distance > 85:
             return "You are far from the camera. Move closer."
         if across > 15:

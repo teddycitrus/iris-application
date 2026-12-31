@@ -43,7 +43,6 @@
       <ul>
         <li><a href="#prerequisites">Prerequisites</a></li>
         <li><a href="#installation">Installation</a></li>
-        <li><a href="#dictation">Dictation</a></li>
       </ul>
     </li>
     <li>
@@ -67,7 +66,7 @@
 <!-- ABOUT THE PROJECT -->
 ## About The Project
 
-Iris turns an ordinary webcam into an eye mouse for Windows. The cursor goes where you look, blinks click, and holding your mouth open starts dictation. Everything runs on the laptop. Built at Hack The Valley X at UTSC, where it won the Future Impact category and placed 4th overall.
+Iris turns an ordinary webcam into an eye mouse for Windows. The cursor goes where you look, and blinks click. Everything runs on the laptop. Built at Hack The Valley X at UTSC, where it won the Future Impact category and placed 4th overall.
 
 * **Gaze cursor**: two small networks that see nothing but the eyes give a gaze ray, and geometry turns it into a point on your screen. The head pose is only used to cut out the eyes and to cancel head movement
 * **Per-user calibration**: about a minute of following dots fits a model of your eyes, camera and screen, then tests itself on dots it has not seen
@@ -86,7 +85,6 @@ Iris turns an ordinary webcam into an eye mouse for Windows. The cursor goes whe
 | inference | ![OpenVINO](https://img.shields.io/badge/OpenVINO-0071C5?style=flat-square&logo=intel&logoColor=white) (NPU, GPU or CPU) |
 | models | ![MediaPipe](https://img.shields.io/badge/MediaPipe_face_landmarks-0097A7?style=flat-square&logo=google&logoColor=white) ![Gaze](https://img.shields.io/badge/two_gaze_networks-444444?style=flat-square) (see [`iris/models`](iris/models/README.md)) |
 | capture and math | ![OpenCV](https://img.shields.io/badge/OpenCV-27338e?style=flat-square&logo=opencv&logoColor=white) ![NumPy](https://img.shields.io/badge/NumPy-013243?style=flat-square&logo=numpy&logoColor=white) |
-| speech | ![Hex](https://img.shields.io/badge/Hex-111827?style=flat-square) ![VOSK](https://img.shields.io/badge/VOSK-FF6F00?style=flat-square) |
 | input | ![Win32](https://img.shields.io/badge/Win32_user32-0078D4?style=flat-square) |
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
@@ -112,7 +110,6 @@ flowchart LR
     finder["Button search thread<br/><sub>elements.py</sub>"]
     pointer["Pointer thread<br/><sub>120 Hz glide</sub>"]
     store[("calibration.json")]
-    speech["Speech thread<br/><sub>Hex or VOSK</sub>"]
     win(["Windows<br/><sub>cursor, clicks, keys</sub>"])
 
     cam --> camera --> face --> gaze -->|"ray + eye position"| model
@@ -122,7 +119,6 @@ flowchart LR
     finder -.->|"UI Automation"| win
     picker -->|"outlines"| win
     gestures -->|"click, scroll, Alt+Tab"| win
-    face -.->|"mouth held open"| speech -.->|"typed text"| win
     store <-->|"fit, clicks"| model
     win -.->|"real mouse clicks"| model
 ```
@@ -176,14 +172,14 @@ flowchart LR
 
 Limits and guarantees:
 
-* All processing is local and Iris itself never uses the network. Hex does its own updates.
+* All processing is local and Iris never uses the network.
 * No image is ever stored. `calibration.json` in `%LOCALAPPDATA%\iris` holds gaze rays, eye positions and screen points.
 * A picked button is looked up again right before the click. If something else is in its place, nothing is clicked.
 * A blink within 0.3 s after the selection moved on counts for the item before.
 * The button search reads positions and names of controls near the gaze, gives up after 0.45 s, and stores nothing.
 * The cursor freezes during blinks, while no face is visible, and when you look more than 20% of the screen size past its edge.
 * Moving the real mouse takes over at once; gaze waits 1.5 s before it moves the cursor again.
-* While recording, transcribing or paused, gaze and blinks do nothing. A drag is let go first, also on exit.
+* While paused, gaze and blinks do nothing. A drag is let go first, also on exit.
 * At most the last 40 such clicks are kept for learning, and one more than 350 px from the estimated gaze is ignored.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
@@ -208,16 +204,6 @@ py -m venv .venv
 
 The first start compiles the models for your NPU or GPU, which can take half a minute. Later starts take about 4 seconds.
 
-### Dictation
-
-Install [Hex](https://anoma.ly/hex), a local dictation app, and Iris uses it automatically:
-
-```powershell
-powershell -ExecutionPolicy Bypass -Command "iwr https://anoma.ly/hex/install-windows.ps1 -OutFile install-windows.ps1; ./install-windows.ps1"
-```
-
-Without Hex, Iris falls back to VOSK if it is installed (`.venv\Scripts\pip install -e .[vosk]`) and a model from [alphacephei.com/vosk/models](https://alphacephei.com/vosk/models) is in a folder named `vosk-model-en-us-0.22` in the project root.
-
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 <!-- USAGE -->
@@ -235,7 +221,7 @@ The first run opens the calibration. After that Iris starts straight away with t
 | `--click long` | left click with one long blink (0.4 to 1.0 s) instead of a double blink |
 | `--nudge` | fine-tune the resting cursor by turning the head: 20 px per degree past the first 1.5. Blink clicks on such spots then teach the calibration too |
 | `--no-pick` | do not outline and step through nearby buttons |
-| `--no-speech` | leave dictation off |
+| `--show` | show the eye pictures, a heat map and the trace of the gaze in the bottom left corner; none of it is stored |
 | `--camera N` | use another camera |
 | `--verbose` | print frame rate and CPU load every 5 s |
 
@@ -252,7 +238,6 @@ The first run opens the calibration. After that Iris starts straight away with t
 | Hold a right wink with the cursor in the top or bottom 30% | scroll up or down |
 | Close both eyes 2 s, until the first tone | pause or resume |
 | Close both eyes 4 s, until the second tone | refresh the calibration with 5 dots |
-| Hold the mouth open 1.5 s | start dictation; again to stop and type |
 | Ctrl+Alt+E, R, C, Q | pause, refresh, calibrate, quit |
 
 ### Settings
@@ -274,7 +259,7 @@ Refresh whenever the cursor has drifted, for example after changing how you sit.
 
 ### Getting the Best Accuracy
 
-* Light your face from the front. In a dark room the camera drops to about 14 frames per second and the image is noisy.
+* Light your face from the front. When it is dark, or bright behind you, the camera slows down and the picture gets noisy: one user went from 85 to 181 px at 20 frames per second. `--show` displays the rate, in orange below 24.
 * Sit in front of the camera, 40 to 70 cm away.
 * Avoid reflections on glasses.
 
@@ -399,7 +384,6 @@ Project Link: [https://github.com/teddycitrus/iris-application](https://github.c
 * Park et al., [Few-Shot Adaptive Gaze Estimation](https://arxiv.org/abs/1905.01941) (ICCV 2019), and Zhang et al., [ETH-XGaze](https://arxiv.org/abs/2007.15837) (ECCV 2020), for the networks Iris builds on
 * Zhang et al., [MPIIFaceGaze](https://www.perceptualui.org/research/datasets/MPIIFaceGaze/), Papoutsaki et al., [WebGazer ETRA 2018](https://webgazer.cs.brown.edu/data/), and Saxena et al., [OSF qh8kx](https://osf.io/qh8kx), for the data behind every number above
 * [MediaPipe](https://ai.google.dev/edge/mediapipe/solutions/guide) for face landmarks
-* [Hex](https://anoma.ly/hex) and [VOSK](https://alphacephei.com/vosk/) for offline speech
 * [Img Shields](https://shields.io) for badges
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>

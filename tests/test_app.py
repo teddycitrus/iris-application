@@ -64,38 +64,26 @@ class FakeOutline:
         self.shown = None
 
 
-class FakeSpeech:
-    available = True
-
-    def __init__(self):
-        import queue
-        self.texts, self.recording, self.busy = queue.Queue(), False, False
-
-    def toggle(self):
-        self.recording = self.busy = not self.recording
-        return self.recording
-
-
 class Rig:
     """The controller with a person who does exactly what the test says."""
 
     def __init__(self, click="double", nudge=False, buttons=None):
         self.model = ScreenModel(PX, CM)
         self.model.params = PERSON.copy()
-        self.desk, self.speech, self.t = FakeDesktop(), FakeSpeech(), 0.0
+        self.desk, self.t = FakeDesktop(), 0.0
         self.pointer = FakePointer(self.desk)
-        self.control = Controller(self.model, self.pointer, self.speech, out=self.desk, nudge=nudge,
+        self.control = Controller(self.model, self.pointer, out=self.desk, nudge=nudge,
                                   actions=settings.bindings({**settings.DEFAULTS, "left_click": f"{click} blink"}))
         if buttons is not None:
             self.control.picker, self.control.finder = Picker(120), FakeFinder(buttons)
             self.control.outline = self.outline = FakeOutline()
 
-    def do(self, at=(960, 600), seconds=0.5, closed=(False, False), mouth=0.0, face=True, head=(0, 0)):
+    def do(self, at=(960, 600), seconds=0.5, closed=(False, False), face=True, head=(0, 0)):
         o = np.array([0, -8, 52.0, *head])
         cm = (PX[0] / 2 - at[0]) * CM[0] / PX[0], at[1] * CM[1] / PX[1]
         for _ in range(round(seconds * 30)):
             closed = np.array(closed)
-            s = Sample(self.t, look_at(cm, o), o, np.ones(2), closed, not closed.any(), mouth) if face else None
+            s = Sample(self.t, look_at(cm, o), o, np.ones(2), closed, not closed.any()) if face else None
             self.control.update(s, self.t)
             self.t += 1 / 30
         return self
@@ -179,14 +167,6 @@ def test_walking_away_lets_go_of_a_drag():
     assert [e[1] for e in r.made("press")] == [True, False]
 
 
-def test_eyes_closed_while_dictating_does_nothing_and_one_lost_frame_does_not_stop_it():
-    r = Rig().do(seconds=1).do(seconds=1.7, mouth=0.4)
-    r.do(seconds=0.04, face=False).do(seconds=3, mouth=0.4)
-    assert r.speech.recording
-    r.do(seconds=0.5).do(seconds=2.4, closed=(True, True)).do().do(seconds=4.4, closed=(True, True)).do()
-    assert r.speech.recording and not r.control.paused and r.control.wants is None
-
-
 def test_turning_the_head_does_not_move_the_cursor():
     r = Rig().do((900, 600), 1.5)
     for head in ((12, 0), (-12, 8), (0, -15), (25, 10)):
@@ -209,64 +189,6 @@ def test_hotkey_pause_waits_for_the_next_frame():
 def test_eyes_closed_longer_asks_for_a_refresh():
     r = Rig().do(seconds=1).do(seconds=4.4, closed=(True, True)).do()
     assert r.control.wants == "refresh" and not r.control.paused
-
-
-def test_mouth_starts_and_stops_dictation_and_locks_the_rest():
-    r = Rig().do((400, 400), 1).do((400, 400), 1.7, mouth=0.4)
-    assert r.speech.recording
-    at = r.desk.at
-    r.do((1500, 900), 1).blinks(2)
-    assert r.desk.at == at and not r.made("click")
-    r.do(seconds=4, mouth=0.4)          # one toggle per opening
-    assert not r.speech.recording
-    r.speech.texts.put("caf\u00e9")
-    assert r.do().made("type") == [("type", "caf\u00e9 ")]
-
-
-class FakeHex:
-    """Answers like hex.exe. `state` is what it is doing."""
-
-    def __init__(self, state="idle"):
-        self.state, self.calls = state, []
-
-    def __call__(self, *args):
-        self.calls.append(args)
-        if args[0] == "status":
-            out = '{"capture": {"state": "%s"}}' % self.state
-        else:
-            self.state, out = ("recording", "") if args[1] == "start" else ("idle", "hello")
-        return type("Result", (), {"returncode": 0, "stdout": out, "stderr": ""})()
-
-
-def hex_speech(monkeypatch, state="idle"):
-    from iris import speech
-    monkeypatch.setattr(speech, "CHECK", 0.1)
-    s = speech.Speech(backend="none", log=lambda m: None)
-    s.name, s._hex, s._run_hex = "Hex", "hex", FakeHex(state)
-    return s
-
-
-def test_dictation_ended_in_hex_frees_the_cursor(monkeypatch):
-    s = hex_speech(monkeypatch)
-    assert s.toggle()
-    time.sleep(0.3)
-    assert s.busy
-    s._run_hex.state = "idle"               # cancelled with Hex's own shortcut
-    s._thread.join(2)
-    assert not s.busy and s.texts.empty()
-
-
-def test_dictation_still_types_and_never_takes_over_a_running_one(monkeypatch):
-    s = hex_speech(monkeypatch)
-    s.toggle()
-    time.sleep(0.3)
-    s.toggle()
-    s._thread.join(2)
-    assert s.texts.get(timeout=1) == "hello"
-    other = hex_speech(monkeypatch, "recording")
-    other.toggle()
-    other._thread.join(2)
-    assert not other.busy and all(c[0] == "status" for c in other._run_hex.calls)
 
 
 CORNER = [(1700, 0, 1770, 44), (1775, 0, 1845, 44), (1850, 0, 1920, 44)]       # minimize, maximize, close

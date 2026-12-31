@@ -1,4 +1,4 @@
-"""Iris: gaze moves the cursor, blinks click, an open mouth starts dictation."""
+"""Iris: gaze moves the cursor, blinks click."""
 
 import argparse
 import gc
@@ -17,14 +17,12 @@ from .elements import Finder
 from .nudge import Nudge
 from .outline import Outline
 from .picker import WAIT, Picker
+from .panel import Panel
 from .pointer import Pointer
 from .runtime import data_dir
 from .smoothing import FixationFilter
-from .speech import Speech
 from .tracker import Tracker
 
-MOUTH_OPEN = 0.09           # lip gap over mouth width
-MOUTH_HOLD = 1.5            # seconds
 REFRESH_HOLD = 4.0          # eyes closed this long: refresh the calibration instead of pausing
 CLICK_COOLDOWN = 0.6
 FACE_GONE = 1.0             # seconds without a face after which a drag is let go
@@ -42,9 +40,9 @@ def log(message):
 class Controller:
     """Decides what each gaze sample does. Holds no camera, window or network."""
 
-    def __init__(self, model, pointer, speech=None, out=desktop, actions=None, nudge=False,
+    def __init__(self, model, pointer, out=desktop, actions=None, nudge=False,
                  picker=None, finder=None, outline=None):
-        self.model, self.pointer, self.speech, self.out = model, pointer, speech, out
+        self.model, self.pointer, self.out = model, pointer, out
         self.actions = actions or settings.bindings(settings.DEFAULTS)
         self.picker, self.finder, self.outline = picker, finder, outline
         self.filter = FixationFilter(model.noise_px)
@@ -58,18 +56,14 @@ class Controller:
         self._chosen = None         # the outlined item a blink was made on
         self._looked = []           # gaze rays from when the buttons around them were looked up
         self._last_click = self._last_scroll = -10.0
-        self._mouth_since = None
         self._closed_since = None
+        self.gaze = None            # estimate of this frame before any smoothing, for the test view
         self._stage = 0
         self._lost = None           # no face since
         self._flip = False
         self._pressed = False
         self.dragging = False
         self.learned = 0
-
-    @property
-    def locked(self):
-        return self.paused or (self.speech is not None and self.speech.busy)
 
     def request_pause(self):
         """Pause or resume at the next frame. Safe to call from any thread."""
@@ -92,7 +86,7 @@ class Controller:
         if self._flip:
             self._flip = False
             self.toggle_pause()
-        self._type()
+        self.gaze = None
         in_use = self.pointer.check_mouse()
         if sample is None:
             self._lost = self._lost or t
@@ -101,14 +95,12 @@ class Controller:
             self.pointer.rest()
             self.release()
             if t - self._lost > FACE_GONE:
-                self._mouth_since = None
                 self.drop()
             return
         self._lost = None
-        self._dictation(sample, t)
         self._long_closure(sample, t)
         events = self.gestures.update(sample.closed, t)
-        if self.locked:
+        if self.paused:
             self.drop()
             self.pointer.rest()
             self.release()
@@ -132,7 +124,7 @@ class Controller:
     def _point(self, sample, t):
         if not sample.steady or self.gestures.wink is not None:
             return
-        xy = self.model(sample.direction, sample.pose)
+        self.gaze = xy = self.model(sample.direction, sample.pose)
         away = self.model.px * LOOK_AWAY
         if (xy < -away).any() or (xy > self.model.px + away).any():
             self.pointer.rest()
@@ -238,9 +230,7 @@ class Controller:
 
     def _long_closure(self, sample, t):
         """Both eyes closed: past HOLD pauses or resumes, past REFRESH_HOLD refreshes. Acts on opening."""
-        if self.speech is not None and self.speech.busy:
-            self._closed_since = None
-        elif sample.closed.all():
+        if sample.closed.all():
             if self._closed_since is None:
                 self._closed_since, self._stage = t, 0
             held = t - self._closed_since
@@ -254,27 +244,6 @@ class Controller:
             elif self._stage == 2 and not self.paused:
                 self.wants = "refresh"
             self._closed_since = None
-
-    def _dictation(self, sample, t):
-        if self.speech is None or not self.speech.available or (self.paused and not self.speech.recording):
-            return
-        if sample.mouth <= MOUTH_OPEN:
-            self._mouth_since = None
-        elif self._mouth_since is None:
-            self._mouth_since = t
-        elif t - self._mouth_since >= MOUTH_HOLD:
-            self._mouth_since = float("inf")        # one toggle per opening
-            started = self.speech.toggle()
-            if started is not None:
-                self.out.tone((660, 100)) if started else self.out.tone((520, 100))
-                log("Recording" if started else "Recording stopped")
-
-    def _type(self):
-        if self.speech is None or self.speech.texts.empty():
-            return
-        text = self.speech.texts.get()
-        self.out.type_text(text + " ")
-        log(f"Typed: {text}")
 
     def _learn(self, t, in_use):
         """A click with the real mouse shows where the user is looking: use it to stay calibrated."""
@@ -312,9 +281,6 @@ def run(args):
     tracker = Tracker(Camera(args.camera))
     model = None if args.calibrate else ScreenModel.load(px, network=tracker.gaze.name)
     log(f"Networks on {tracker.gaze.device}{', trained on you' if tracker.gaze.personal else ''}")
-    speech = None if args.no_speech else Speech(log=log)
-    if speech:
-        log(f"Dictation: {speech.name or 'unavailable'}")
     tracker.start()
     try:
         if model is None:
@@ -322,12 +288,10 @@ def run(args):
         if model is None:
             return 0
         tracker.lids.usual = model.eyes_open
-        loop(tracker, model, speech, px, cm, args)
+        loop(tracker, model, px, cm, args)
         return 0
     finally:
         tracker.stop()
-        if speech:
-            speech.close()
 
 
 def reach(model):
@@ -336,7 +300,7 @@ def reach(model):
     return float(np.clip(REACH[0] * (model.error_px or 0), REACH[1] * unit, REACH[2] * unit))
 
 
-def loop(tracker, model, speech, px, cm, args):
+def loop(tracker, model, px, cm, args):
     pointer = Pointer(px).start()
     chosen = settings.load(log=log)
     if args.click == "long":
@@ -345,8 +309,9 @@ def loop(tracker, model, speech, px, cm, args):
     if chosen["pick_buttons"] and not args.no_pick:
         picker = Picker(reach(model), chosen["seconds_per_button"], chosen["rounds"])
         finder, outline = Finder(px, log).start(), Outline().start()
-    control = Controller(model, pointer, speech, actions=settings.bindings(chosen, log), nudge=args.nudge,
+    control = Controller(model, pointer, actions=settings.bindings(chosen, log), nudge=args.nudge,
                          picker=picker, finder=finder, outline=outline)
+    panel = Panel(px).start() if args.show else None
     quit_now = []
     keys = desktop.Hotkeys({
         PAUSE: control.request_pause,
@@ -365,7 +330,11 @@ def loop(tracker, model, speech, px, cm, args):
             sample = tracker.read()
             now = time.perf_counter()
             control.update(sample, sample.t if sample else now)
+            if panel:
+                panel.update(control.gaze, desktop.cursor(), tracker.gaze if sample else None, now)
             if control.wants:
+                if panel:
+                    panel.hide()
                 control.drop()
                 control.release()
                 pointer.rest()
@@ -391,6 +360,8 @@ def loop(tracker, model, speech, px, cm, args):
         control.drop()
         keys.stop()
         pointer.stop()
+        if panel:
+            panel.stop()
         if picker:
             finder.stop()
             outline.stop()
@@ -407,7 +378,7 @@ def main(argv=None):
                    help="left click with a double blink or with one long blink")
     p.add_argument("--nudge", action="store_true", help="fine-tune the resting cursor by turning the head")
     p.add_argument("--no-pick", action="store_true", help="do not outline and step through nearby buttons")
-    p.add_argument("--no-speech", action="store_true", help="do not start dictation")
+    p.add_argument("--show", action="store_true", help="show the eye pictures and a map of the gaze in a corner")
     p.add_argument("--verbose", action="store_true", help="print frame rate and CPU load every 5 s")
     args = p.parse_args(argv)
     if sys.stdout is None:      # started without a console

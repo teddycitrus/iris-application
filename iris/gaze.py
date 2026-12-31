@@ -41,8 +41,8 @@ SHARE = 0.4                     # weight of the strip network in the average
 
 # direction: unit gaze vector; pose: point between the eyes in cm, then head yaw to the user's
 # right and pitch down in degrees; openness: lid gap of the user's right and left eye, cm;
-# mouth: lip gap over mouth width. Camera frame, x image right.
-Gaze = namedtuple("Gaze", "direction pose openness mouth")
+# Camera frame, x image right.
+Gaze = namedtuple("Gaze", "direction pose openness")
 
 
 def head_pose(points, camera, guess=None):
@@ -100,6 +100,7 @@ class GazeEstimator:
         # The second network is free on an NPU or GPU and too slow without one.
         self.strip = None if self.device == "CPU" else load(MODELS / "gaze_eyes.xml", self.device)
         self.pose = None
+        self.views, self.weight = [], np.zeros(2)       # what the network saw last, for the test view
 
     def reset(self):
         self.pose = None
@@ -127,6 +128,7 @@ class GazeEstimator:
         out = self.eye(np.stack(views), np.array(seen, np.float32))[0]
         # The network says how much each eye counts; ray and starting point are mixed alike.
         weight = out[:, 2].astype(float)
+        self.views, self.weight = views, weight
         direction = sum(w * to_camera(o[:2], turn) for w, o, turn in zip(weight, out, turns))
         start = weight @ np.array(places)
         if self.strip:
@@ -136,6 +138,4 @@ class GazeEstimator:
                 start = (1 - SHARE) * start + SHARE * origin
         direction /= np.linalg.norm(direction)
         gaps = [np.linalg.norm(points[list(a), :2] - points[list(b), :2], axis=1).mean() for a, b in LIDS]
-        lips = np.linalg.norm(points[13, :2] - points[14, :2])
-        width = np.linalg.norm(points[61, :2] - points[291, :2]) + 1e-6
-        return Gaze(direction, np.r_[start, np.degrees(head)], np.array(gaps) * origin[2] / f, lips / width)
+        return Gaze(direction, np.r_[start, np.degrees(head)], np.array(gaps) * origin[2] / f)

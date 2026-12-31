@@ -13,8 +13,8 @@ kernel32 = ctypes.WinDLL("kernel32")
 ULONG_PTR = ctypes.c_size_t
 LEFT, RIGHT = (0x0002, 0x0004), (0x0008, 0x0010)
 WHEEL = 0x0800
-KEY_UP, KEY_UNICODE = 0x0002, 0x0004
-VK_MENU, VK_TAB, VK_RETURN, VK_LBUTTON = 0x12, 0x09, 0x0D, 0x01
+KEY_UP = 0x0002
+VK_MENU, VK_TAB, VK_LBUTTON = 0x12, 0x09, 0x01
 MOD_ALT, MOD_CONTROL, MOD_NOREPEAT = 0x0001, 0x0002, 0x4000
 WM_HOTKEY, WM_QUIT = 0x0312, 0x0012
 
@@ -93,19 +93,6 @@ def scroll(amount):
 
 def alt_tab():
     _send(_key(VK_MENU), _key(VK_TAB), _key(VK_TAB, flags=KEY_UP), _key(VK_MENU, flags=KEY_UP))
-
-
-def type_text(text, pause=0.005):
-    """Type any Unicode text into the focused window."""
-    for ch in text:
-        if ch in "\r\n":
-            _send(_key(VK_RETURN), _key(VK_RETURN, flags=KEY_UP))
-        else:
-            raw = ch.encode("utf-16-le")
-            for i in range(0, len(raw), 2):
-                unit = int.from_bytes(raw[i:i + 2], "little")
-                _send(_key(0, unit, KEY_UNICODE), _key(0, unit, KEY_UNICODE | KEY_UP))
-        time.sleep(pause)
 
 
 def left_button_down():

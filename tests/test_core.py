@@ -124,7 +124,7 @@ def session(rng, noise, lag=0.15, blind=False, lean=True):
 
     def look(t, px, origin=(0, -8, 52), head=(0, 0)):
         d, o, _ = seen(px, origin, noise, rng, head)
-        return Sample(t, d, o, np.array([0.9, 0.9]), np.array([False, False]), True, 0.0)
+        return Sample(t, d, o, np.array([0.9, 0.9]), np.array([False, False]), True)
 
     times = np.arange(0, 18, 1 / 60)
     path = np.array([[np.interp(t, np.linspace(0, 18, 5), np.array(LOOP)[:, k] * PX[k]) for k in (0, 1)] for t in times])
@@ -426,6 +426,22 @@ def test_settings_are_checked_and_written_once(tmp_path):
     assert b == {"long": "left_click", "blink-3": "right_click", "wink-left": "alt_tab"} and len(said) == 3
     path.write_text("{broken")
     assert settings.load(path, said.append) == settings.DEFAULTS
+
+
+# Test view
+
+def test_the_panel_maps_the_gaze_and_says_when_nobody_is_there():
+    from iris.panel import CELL, Panel
+    p = Panel((1920, 1200))
+    eyes = type("Eyes", (), {"views": [np.full((96, 160, 3), 90, np.uint8)] * 2, "weight": np.array([0.3, 0.7])})()
+    for i in range(300):
+        p.update((1500, 300), (1480, 310), eyes, i / 30)
+    assert p.heat[300 // CELL, 1500 // CELL] == 300 and len(p.path) <= 122
+    p.update((-500, 9000), (0, 0), eyes, 10.0)          # outside the screen
+    with_face, without = p.picture((1480, 310), eyes), p.picture((1480, 310), None)
+    assert with_face.shape == without.shape and (with_face != without).any()
+    p.hide()
+    assert p._box() is None
 
 
 # Images
