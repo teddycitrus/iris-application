@@ -16,7 +16,7 @@
 <div align="center">
   <h3 align="center">Iris</h3>
   <p align="center">
-    Hands-free computer control with eye gaze, blinks and voice
+    Hands-free computer control with eye gaze and blinks
     <br />
     <a href="https://github.com/teddycitrus/iris-application"><strong>Explore the docs &raquo;</strong></a>
     <br />
@@ -49,6 +49,7 @@
       <a href="#usage">Usage</a>
       <ul>
         <li><a href="#controls">Controls</a></li>
+        <li><a href="#settings">Settings</a></li>
         <li><a href="#calibration">Calibration</a></li>
         <li><a href="#getting-the-best-accuracy">Getting the Best Accuracy</a></li>
         <li><a href="#run-at-login">Run at Login</a></li>
@@ -110,6 +111,7 @@ flowchart LR
     finder["Button search thread<br/><sub>elements.py</sub>"]
     pointer["Pointer thread<br/><sub>120 Hz glide</sub>"]
     store[("calibration.json")]
+    choices[("settings.json")]
     win(["Windows<br/><sub>cursor, clicks, keys</sub>"])
 
     cam --> camera --> face --> gaze -->|"ray + eye position"| model
@@ -120,6 +122,7 @@ flowchart LR
     picker -->|"outlines"| win
     gestures -->|"click, scroll, Alt+Tab"| win
     store <-->|"fit, clicks"| model
+    choices -->|"what each blink does"| gestures
     win -.->|"real mouse clicks"| model
 ```
 
@@ -165,7 +168,7 @@ flowchart LR
     head["Head circle, leaning<br/><sub>15 s, eyes on one dot</sub>"] --> rows
     rows --> fit["Maximum a posteriori fit<br/><sub>eye axis, lens, tilt, offset, gain</sub>"]
     fit --> check["5 unseen dots<br/><sub>error shown to the user</sub>"]
-    check -->|"good"| final["Refit on everything"]
+    check -->|"good"| final["Refit on everything"] --> blinks["Blink practice<br/><sub>5 double blinks</sub>"]
     check -->|"poor"| dots
     clicks(["Mouse clicks and<br/>picked buttons"]) -.-> final
     refresh(["5 refresh dots"]) -.-> final
@@ -192,7 +195,7 @@ Limits and guarantees:
 
 * Windows 10 or 11 and a webcam
 * Python 3.10 or newer (tested on 3.12 and 3.14)
-* An Intel NPU or GPU is used when present. On the CPU alone Iris runs only the eye network, at 17 to 26 frames per second on about one core.
+* An Intel NPU or GPU is used when present. On the CPU alone Iris runs only the eye network, at about 23 frames per second on a little over one core.
 
 ### Installation
 
@@ -254,7 +257,7 @@ The first run opens the calibration. After that Iris starts straight away with t
 
 ### Calibration
 
-Follow the dot with your eyes. When asked, keep looking at it and turn your head in a slow circle, then lean back and forward. Last, double blink a few times the way you naturally do. At the end Iris shows five test dots, where it thought you were looking, and the average error. A poor result repeats by itself and says what is probably wrong.
+Follow the dot with your eyes. When asked, keep looking at it and turn your head in a slow circle, then lean back and forward. Iris then shows five test dots, where it thought you were looking, and the average error. A poor result repeats by itself and says what is probably wrong. Last, double blink a few times the way you naturally do. If nobody is in front of the camera for a minute, the calibration closes itself.
 
 Refresh whenever the cursor has drifted, for example after changing how you sit. Clicking things with the real mouse and picking outlined buttons do the same job without being asked. A blink click on nothing in particular teaches nothing, because it would only confirm its own error.
 
@@ -328,7 +331,7 @@ Natural double blinks recognised: 91% at 30 frames per second and 84% at 20, wor
 
 Reproduce with `python -m bench.replay osf.zip` (the script names the 2 GB download) and `python -m bench.speed --app`.
 
-What these numbers do not cover: the 16 people hardly turned their heads. In the first calibration of a real user, who kept looking at one dot while turning the head by up to 35 degrees, the estimate moved by 240 px on average.
+What these numbers do not cover: the 16 people hardly turned their heads. One real user kept looking at single dots while turning the head by up to 50 degrees. There the shipped networks were off by 375 px on average, and by 278 px after training on that user's own pictures, tested on dots that were kept out.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
