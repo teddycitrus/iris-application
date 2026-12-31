@@ -1,3 +1,5 @@
+import time
+
 import numpy as np
 import pytest
 
@@ -156,6 +158,19 @@ def test_leaning_during_calibration_keeps_it_right_after_sitting_back():
             rows = [seen(xy, (0, -12, 76)) for xy in ((300, 200), (1600, 200), (300, 1000), (1600, 1000), (960, 600))]
             error.setdefault(lean, []).append(np.mean([np.linalg.norm(model(d, o) - xy) for d, o, xy in rows]))
     assert np.mean(error[True]) < 0.8 * np.mean(error[False])
+
+
+def test_the_calibration_closes_when_nobody_is_there(monkeypatch):
+    from iris import calibrate
+    monkeypatch.setattr(calibrate, "GIVE_UP", 0.05)
+    said = []
+    window = calibrate.CalibrationWindow(None, PX, CM, said.append)
+    window.at = window.px / 2
+    window.canvas = type("Canvas", (), {"__getattr__": lambda self, name: lambda *a, **k: None})()
+    steps, end = window._full(), time.perf_counter() + 2
+    while window.key != "escape" and time.perf_counter() < end:
+        next(steps)
+    assert window.key == "escape" and len(said) == 1
 
 
 def test_a_session_without_a_face_is_refused():

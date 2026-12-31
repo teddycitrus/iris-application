@@ -24,6 +24,7 @@ HEAD_TIME = 7.0
 LEAN_TIME = 8.0         # people sit back after calibrating, and that shifts everything unless it was seen
 SPEED = 300             # px per second of the moving dot on a 1920 px wide screen
 LAGS = np.arange(0.0, 0.31, 0.05)       # seconds the eyes and the camera may trail the dot
+GIVE_UP = 60.0          # seconds without a face after which the window closes instead of covering the screen
 GOOD_PX, POOR_PX = 130, 220     # on a 1920 px wide screen
 
 BG, DOT, RING, HINT, TEXT, ACCENT = "#17191c", "#ffffff", "#4f5661", "#949dab", "#d5d9df", "#5fb3ff"
@@ -162,10 +163,15 @@ class CalibrationWindow:
     # Steps
 
     def _wait_for_face(self, message):
-        steady_since = None
+        steady_since, alone_since = None, time.perf_counter()
         while True:
             now = time.perf_counter()
             visible = self.latest is not None and now - self.seen < 0.3
+            if visible:
+                alone_since = now
+            elif now - alone_since > GIVE_UP and self.key != "escape":
+                self.log("No face in view for a minute; calibration closed")
+                self.key = "escape"
             steady_since = (steady_since or now) if visible else None
             held = now - steady_since if steady_since else 0
             self.canvas.delete("all")
