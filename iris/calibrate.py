@@ -12,17 +12,18 @@ from .calibration import ScreenModel, condense
 from .tracker import TrackerThread
 
 LOOP = [(0.05, 0.06), (0.95, 0.06), (0.95, 0.94), (0.05, 0.94), (0.05, 0.06)]
-# What to say, the dots to look at, and the dots that only test, for each way of sitting
+# For each way of sitting, nearest first: what to say, then the dots on a dark and on a bright screen.
+# The last dot of each list only tests.
 POSTURES = [
-    ("Lean in close to the screen",
-     [(0.05, 0.06), (0.5, 0.1), (0.95, 0.06), (0.9, 0.5), (0.5, 0.5), (0.1, 0.5), (0.05, 0.94), (0.5, 0.9), (0.95, 0.94)],
-     [(0.7, 0.7), (0.28, 0.25)]),
-    ("Sit in the middle, the way you usually do",
-     [(0.95, 0.06), (0.7, 0.3), (0.3, 0.3), (0.05, 0.06), (0.05, 0.94), (0.3, 0.7), (0.5, 0.5), (0.7, 0.7), (0.95, 0.94)],
-     [(0.85, 0.45), (0.16, 0.6)]),
-    ("Lean all the way back",
-     [(0.95, 0.94), (0.6, 0.9), (0.2, 0.94), (0.05, 0.6), (0.4, 0.55), (0.9, 0.4), (0.95, 0.06), (0.4, 0.08), (0.05, 0.1)],
-     [(0.25, 0.35), (0.65, 0.3)]),
+    ("Crouch forward, the way you do to look at something closely",
+     [(0.05, 0.06), (0.95, 0.06), (0.5, 0.5), (0.05, 0.94), (0.95, 0.94), (0.28, 0.25)],
+     [(0.5, 0.9), (0.1, 0.5), (0.5, 0.1), (0.9, 0.5), (0.7, 0.7)]),
+    ("Sit back against your chair, with the chair pulled in",
+     [(0.7, 0.7), (0.3, 0.7), (0.5, 0.5), (0.3, 0.3), (0.7, 0.3), (0.85, 0.45)],
+     [(0.95, 0.06), (0.05, 0.06), (0.05, 0.94), (0.95, 0.94), (0.25, 0.6)]),
+    ("Sit back, with the chair where it usually is",
+     [(0.95, 0.94), (0.2, 0.94), (0.4, 0.55), (0.05, 0.1), (0.9, 0.4), (0.65, 0.3)],
+     [(0.95, 0.06), (0.4, 0.08), (0.05, 0.6), (0.6, 0.9), (0.3, 0.35)]),
 ]
 REFRESH = [(0.5, 0.5), (0.14, 0.18), (0.86, 0.18), (0.86, 0.82), (0.14, 0.82)]
 
@@ -34,7 +35,8 @@ PATIENCE = 4.0          # seconds after which a dot without enough samples is sk
 BLINKS, BLINK_TIME = 5, 20.0     # double blinks to practise, and seconds after which it goes on without
 HEAD_TIME = 7.0
 FURTHER = 1.12          # each way of sitting is this many times further away than the one before
-MOVE_TIME = 8.0         # seconds after which it goes on even if the user did not move that far
+MOVE_TIME = 20.0        # seconds after which it goes on even if the user did not move that far
+ADAPT = 1.2             # seconds the eyes get when the screen turns bright or dark
 HOLD = 1.0              # seconds of sitting still before the dots start
 SPEED = 300             # px per second of the moving dot on a 1920 px wide screen
 LAGS = np.arange(0.0, 0.31, 0.05)       # seconds the eyes and the camera may trail the dot
@@ -44,6 +46,7 @@ DIM = 24.0              # frames per second; the camera slows down below this wh
 GOOD_PX, POOR_PX = 130, 220     # on a 1920 px wide screen
 
 BG, DOT, RING, HINT, TEXT, ACCENT = "#17191c", "#ffffff", "#4f5661", "#949dab", "#d5d9df", "#5fb3ff"
+BRIGHT, INK = "#eceef1", "#17191c"      # most pages are bright, which narrows pupils and lids
 
 
 def rows_of(visits):
@@ -102,6 +105,15 @@ def fit_session(px, cm, track, followed, visits, circle, checks, memory=()):
     return model, found
 
 
+def light_effect(model, visits, lit):
+    """How much lower, in px, the estimate is while the screen is bright."""
+    off = {True: [], False: []}
+    for visit, bright in zip(visits, lit):
+        for d, o, xy in rows_of([visit]):
+            off[bright].append((model(d, o) - xy)[1])
+    return float(np.mean(off[True]) - np.mean(off[False])) if off[True] and off[False] else 0.0
+
+
 def refreshed(model, rows, worst):
     """A copy of the model that also learned the refresh dots, or None if they make no sense."""
     if len(rows) < 3:
@@ -125,6 +137,7 @@ class CalibrationWindow:
         self.key = None
         self.model = None
         self.view, self.viewed = None, 0.0
+        self.bright = False
 
     # Each step below is a generator; every `yield` hands control back to the window for one frame.
 
@@ -182,14 +195,14 @@ class CalibrationWindow:
     # Drawing
 
     def _text(self, text, y, size=20, color=TEXT):
-        self.canvas.create_text(self.px[0] / 2, y, text=text, fill=color, justify="center",
+        self.canvas.create_text(self.px[0] / 2, y, text=text, fill=INK if self.bright else color, justify="center",
                                 font=("Segoe UI", -int(size * 1.4 * self.scale)), width=self.px[0] * 0.7)
 
     def _dot(self, xy, fill=0.0):
         r, ring = 5 * self.scale, (30 - 20 * fill) * self.scale
         x, y = xy
         self.canvas.create_oval(x - ring, y - ring, x + ring, y + ring, outline=RING, width=3 * self.scale)
-        self.canvas.create_oval(x - r, y - r, x + r, y + r, fill=DOT, outline="")
+        self.canvas.create_oval(x - r, y - r, x + r, y + r, fill=INK if self.bright else DOT, outline="")
 
     def _camera(self):
         """What the camera sees, so that the user can check light and position. Never shown during the dots."""
@@ -248,6 +261,21 @@ class CalibrationWindow:
                 return goal, rows
             yield
 
+    def _light(self, bright):
+        """Fade the screen and give the pupils time to follow."""
+        if bright == self.bright:
+            return
+        ends, t0 = [[int(c[i:i + 2], 16) for i in (1, 3, 5)] for c in ((BG, BRIGHT) if bright else (BRIGHT, BG))], time.perf_counter()
+        while (p := (time.perf_counter() - t0) / ADAPT) < 1:
+            f = min(1.0, 2 * p)
+            self.bright = bright if f > 0.5 else not bright
+            self.canvas.configure(bg="#%02x%02x%02x" % tuple(round(a + (b - a) * f) for a, b in zip(*ends)))
+            self.canvas.delete("all")
+            self._dot(self.at)
+            yield
+        self.bright = bright
+        self.canvas.configure(bg=BRIGHT if bright else BG)
+
     def _move(self, text, seconds):
         """Eyes on the centre while the head moves: teaches the model to tell the two apart."""
         yield from self._visit((0.5, 0.5))
@@ -279,7 +307,8 @@ class CalibrationWindow:
 
     def _sit(self, text, further_than=0.0):
         """Ask for a way of sitting and wait until the user is there and holds still. Returns the distance."""
-        self.at, t0, past = self.px / 2, time.perf_counter(), deque()
+        yield from self._light(False)
+        self.at, self.key, t0, past = self.px / 2, None, time.perf_counter(), deque()
         while True:
             now, sample = time.perf_counter(), self.latest
             if sample is None:
@@ -290,34 +319,40 @@ class CalibrationWindow:
             while now - past[0][0] > HOLD:
                 past.popleft()
             z = [p for _, p in past]
-            there = now - t0 > 2.0 and (min(z) > FURTHER * further_than or now - t0 > MOVE_TIME)
+            there = now - t0 > 2.0 and (min(z) > FURTHER * further_than or now - t0 > MOVE_TIME or self.key == "space")
             still = max(z) < 1.05 * min(z)
             self.canvas.delete("all")
             self._dot(self.at, 1.0 if there and still else 0.0)
             self._text(text, self.px[1] * 0.4, 30)
+            if further_than:
+                self._text("Space  go on", self.px[1] * 0.62, 16, HINT)
             self._camera()
-            if there and (still or now - t0 > 2 * MOVE_TIME):
+            if there and (still or now - t0 > 1.5 * MOVE_TIME):
                 return float(np.median(z))
             yield
 
     def _full(self):
         yield from self._wait_for_face("Look at each dot with your eyes")
         while True:
-            visits, checks, distance = [], [], 0.0
-            for text, dots, tests in POSTURES:
+            visits, checks, lit, distance = [], [], [], 0.0
+            for text, dark, bright in POSTURES:
                 distance = yield from self._sit(text, distance)
-                for spot in dots:
-                    visits.append((yield from self._visit(spot)))
-                if text is POSTURES[1][0]:
-                    track, followed = yield from self._follow()
-                    circle = yield from self._move("Keep your eyes on the dot and slowly turn your head in a circle", HEAD_TIME)
-                for spot in tests:
-                    checks.append((yield from self._visit(spot)))
+                yield from self._visit((0.5, 0.5))      # the eyes come from the text; this one does not count
+                for light, dots in ((False, dark), (True, bright)):
+                    yield from self._light(light)
+                    for spot in dots[:-1]:
+                        visits.append((yield from self._visit(spot)))
+                        lit.append(light)
+                    checks.append((yield from self._visit(dots[-1])))
+            yield from self._light(False)
+            track, followed = yield from self._follow()
+            circle = yield from self._move("Keep your eyes on the dot and slowly turn your head in a circle", HEAD_TIME)
             result = fit_session(self.px, self.cm, track, followed, visits, circle, checks, self.memory)
             if result:
                 model, found = result
                 self.log(f"Calibration: {model.error_px:.0f} px mean error on {len(found)} unseen dots, "
                          f"scatter {model.noise_px[0]:.0f} x {model.noise_px[1]:.0f} px")
+                self.log(f"  a bright screen moves the estimate {light_effect(model, visits, lit):+.0f} px down")
                 for xy, p, z in found:
                     self.log(f"  from {z:.0f} cm: {np.linalg.norm(p - xy):.0f} px, {abs(p[1] - xy[1]):.0f} px {'low' if p[1] > xy[1] else 'high'}")
             if not (yield from self._result(result)):

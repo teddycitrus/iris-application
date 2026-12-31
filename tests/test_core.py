@@ -132,7 +132,7 @@ def session(rng, noise, lag=0.15, blind=False, lean=True):
     followed = [] if blind else [look(t, at(t)) for t in np.arange(0.6, 18, 1 / 30)]
     seats = [(0, -5, 38), (0, -8, 52), (0, -12, 72)] if lean else [(0, -8, 52)] * 3
     still = lambda which: [(np.array(s) * PX, [look(0, np.array(s) * PX, seat) for _ in range(20 if not blind else 2)])
-                           for seat, p in zip(seats, POSTURES) for s in p[which]]
+                           for seat, p in zip(seats, POSTURES) for part in p[1:] for s in (part[:-1] if which == 1 else part[-1:])]
     circle = [look(0, (960, 600), (3 * np.cos(a), -8 + 2 * np.sin(a), 52), (9 * np.cos(a), 8 * np.sin(a))) for a in np.linspace(0, 6.3, 180)]
     return np.column_stack([times, path]), followed, still(1), (np.array([960.0, 600.0]), circle), still(2)
 
@@ -162,7 +162,7 @@ def test_the_whole_calibration_runs_and_knows_three_ways_of_sitting(monkeypatch)
             next(steps)
             clock[0] += 1 / 30
             text = " ".join(texts[-4:])
-            goal = 36 if "close" in text else 72 if "back" in text else 52 if "middle" in text else z
+            goal = 36 if "Crouch" in text else 52 if "pulled in" in text else 72 if "usually" in text else z
             z += np.clip(goal - z, -1, 1)
             past.append(window.at.copy())
             head = np.radians(60 * clock[0])
@@ -179,6 +179,17 @@ def test_the_whole_calibration_runs_and_knows_three_ways_of_sitting(monkeypatch)
     assert len([s for s in said if "from" in s and "cm" in s]) == 6
     for z in (36, 52, 72):
         assert np.mean([np.linalg.norm(model(*seen(xy, (0, -8, z))[:2]) - xy) for _, _, xy in grid(3)]) < 90, z
+
+
+def test_it_measures_what_a_bright_screen_does_to_the_gaze():
+    from iris.calibrate import light_effect
+    from iris.tracker import Sample
+    lit = [i % 2 == 0 for i in range(16)]
+    look = lambda xy, low: Sample(0, *seen((xy[0], xy[1] + low))[:2], np.array([0.9, 0.9]), np.array([False, False]), True)
+    visits = [(xy, [look(xy, 60 * on)] * 10) for (_, _, xy), on in zip(grid(4), lit)]
+    model = ScreenModel(PX, CM).fit(grid(4))
+    assert light_effect(model, visits, lit) == pytest.approx(60, abs=12)
+    assert light_effect(model, visits, [False] * 16) == 0
 
 
 def test_each_way_of_sitting_gets_its_own_correction():

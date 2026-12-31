@@ -70,7 +70,7 @@
 Iris turns an ordinary webcam into an eye mouse for Windows. The cursor goes where you look, and blinks click. Everything runs on the laptop. Built at Hack The Valley X at UTSC, where it won the Future Impact category and placed 4th overall.
 
 * **Gaze cursor**: two small networks that see nothing but the eyes give a gaze ray, and geometry turns it into a point on your screen. The head pose is only used to cut out the eyes and to cancel head movement
-* **Per-user calibration**: about a minute and a half of looking at dots, up close, in the middle and leaned back, fits a model of your eyes, camera and screen, then tests itself on dots it has not seen
+* **Per-user calibration**: about a minute and a half of looking at dots, crouched forward and sitting back, with the chair pulled in and out, fits a model of your eyes, camera and screen, then tests itself on dots it has not seen
 * **Follows your posture**: your distance, height and head tilt, read from the face in every frame, decide which correction applies, and it blends from one way of sitting to the next while you move
 * **Steady cursor**: a fixation filter holds still while you look at something and jumps when you look away, instead of trailing behind
 * **Picks buttons for you**: the buttons near your gaze are outlined and take turns being selected, so small ones side by side can be clicked without pixel precision
@@ -166,8 +166,8 @@ Calibration solves for physical quantities, not free regression weights:
 
 ```mermaid
 flowchart LR
-    dots["27 still dots<br/><sub>9 close, 9 middle, 9 back</sub>"] --> rows["One robust row per dot<br/><sub>ray, eye position, target</sub>"]
-    head["Moving dot, head circle<br/><sub>25 s, in the middle</sub>"] --> rows
+    dots["27 still dots<br/><sub>9 in each of 3 seats, dark and bright screen</sub>"] --> rows["One robust row per dot<br/><sub>ray, eye position, target</sub>"]
+    head["Moving dot, head circle<br/><sub>25 s, in the last seat</sub>"] --> rows
     rows --> fit["Maximum a posteriori fit<br/><sub>eye axis, lens, tilt, offset, gain</sub>"]
     fit --> shift["Correction per posture<br/><sub>what the fit leaves at each dot</sub>"]
     shift --> check["6 unseen dots<br/><sub>2 per posture, error shown</sub>"]
@@ -261,7 +261,7 @@ The first run opens the calibration. After that Iris starts straight away with t
 
 ### Calibration
 
-Look at each dot with your eyes. Iris asks you to lean in close, then to sit the way you usually do, then to lean all the way back, and shows dots in each. They start once you hold still. In the middle you also follow a moving dot, then keep your eyes on one and turn your head in a slow circle. Iris then shows the six test dots, where it thought you were looking, and the average error. A poor result repeats by itself and says what is probably wrong. Last, double blink a few times the way you naturally do. If nobody is in front of the camera for a minute, the calibration closes itself.
+Look at each dot with your eyes. Iris asks you to crouch forward, then to sit back with the chair pulled in, then with the chair where it usually is, and shows dots in each, on a dark and on a bright screen. They start once you are there and hold still; Space goes on right away. In the last seat you also follow a moving dot, then keep your eyes on one and turn your head in a slow circle. Iris then shows the six test dots, where it thought you were looking, and the average error. A poor result repeats by itself and says what is probably wrong. Last, double blink a few times the way you naturally do. If nobody is in front of the camera for a minute, the calibration closes itself.
 
 Refresh whenever the cursor has drifted, for example after changing how you sit. Clicking things with the real mouse and picking outlined buttons do the same job without being asked. A blink click on nothing in particular teaches nothing, because it would only confirm its own error.
 
