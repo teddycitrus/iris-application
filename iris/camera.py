@@ -57,6 +57,11 @@ class Frame:
         out[top:top + h, left:left + w] = small
         return out, scale, (left, top)
 
+    def mirror(self, width):
+        """Whole image as a small RGB picture, flipped like a mirror."""
+        square, _, (left, top) = self.thumbnail(width)
+        return square[top:width - top, left:width - left][:, ::-1]
+
     def warp(self, matrix, size, border=cv2.BORDER_CONSTANT):
         """RGB crop of `size` (w, h). `matrix` is the 2x3 map from crop to image pixels."""
         w, h = size

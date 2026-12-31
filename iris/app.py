@@ -352,7 +352,7 @@ def loop(tracker, model, px, cm, args):
             control.update(sample, sample.t if sample else now)
             if panel:
                 panel.update(control.gaze, desktop.cursor(), tracker.gaze if sample else None, now,
-                             bool(sample and sample.blinked))
+                             bool(sample and sample.blinked), tracker.frame)
             if control.wants:
                 if panel:
                     panel.hide()

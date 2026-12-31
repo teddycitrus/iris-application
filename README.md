@@ -229,7 +229,7 @@ The first run opens the calibration. After that Iris starts straight away with t
 | `--click long` | left click with one long blink (0.4 to 1.0 s) instead of a double blink |
 | `--nudge` | fine-tune the resting cursor by turning the head: 20 px per degree past the first 1.5. Blink clicks on such spots then teach the calibration too |
 | `--no-pick` | do not outline and step through nearby buttons |
-| `--show` | show the eye pictures, a heat map and the trace of the gaze in the bottom left corner; none of it is stored |
+| `--show` | show the camera picture, the eye pictures, a heat map and the trace of the gaze in the bottom left corner; none of it is stored |
 | `--camera N` | use another camera |
 | `--verbose` | print frame rate and CPU load every 5 s |
 

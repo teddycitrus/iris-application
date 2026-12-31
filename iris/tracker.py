@@ -26,6 +26,7 @@ class Tracker:
         self.frames = 0
         self.busy = 0.0         # seconds of work, for the load readout
         self.points = None      # landmarks of the last frame
+        self.frame = None       # and the frame itself, for the camera view
         self._seen = 0.0
 
     def start(self):
@@ -49,6 +50,7 @@ class Tracker:
         return sample
 
     def process(self, frame):
+        self.frame = frame
         self.points = points = self.face(frame)
         gaze = self.gaze(frame, points) if points is not None else None
         if gaze is None:

@@ -1,4 +1,4 @@
-"""Test view in a corner of the screen: the eye pictures as the network gets them, and a map of the gaze.
+"""Test view in a corner of the screen: the camera, the eye pictures as the network gets them, and a map of the gaze.
 
 Nothing here is stored. The pictures are gone with the next frame, the map when Iris closes.
 """
@@ -14,6 +14,7 @@ from .desktop import gdi32
 from .outline import Overlay
 
 EYE = 176, 106              # px of one eye picture
+CAMERA = 224                # px, width of the camera view
 PAD, LINE = 10, 20
 EVERY = 0.1                 # seconds between pictures
 TRACE = 4.0                 # seconds of gaze path shown
@@ -48,7 +49,7 @@ class Panel(Overlay):
         self._image = None
         self._changed()
 
-    def update(self, gaze, cursor, eyes, now, blinked=False):
+    def update(self, gaze, cursor, eyes, now, blinked=False, frame=None):
         """`gaze`: estimate in px or None; `eyes`: the gaze estimator, or None without a face."""
         self._times.append(now)
         self._blink = now if blinked else self._blink
@@ -60,27 +61,31 @@ class Panel(Overlay):
             self.path.popleft()
         if now - self._drawn >= EVERY:
             self._drawn = now
-            self._image = np.ascontiguousarray(cv2.cvtColor(self.picture(cursor, eyes), cv2.COLOR_BGR2BGRA))
+            self._image = np.ascontiguousarray(cv2.cvtColor(self.picture(cursor, eyes, frame), cv2.COLOR_BGR2BGRA))
             self._changed()
 
-    def picture(self, cursor, eyes):
-        high = PAD + EYE[1] + LINE + self.map[1] + LINE + PAD
+    def picture(self, cursor, eyes, frame=None):
+        view = np.zeros((CAMERA * 9 // 16, CAMERA, 3), np.uint8) if frame is None else cv2.cvtColor(frame.mirror(CAMERA), cv2.COLOR_RGB2BGR)
+        eye = PAD + view.shape[0] + PAD         # top of the eye pictures
+        high = eye + EYE[1] + LINE + self.map[1] + PAD
         out = np.full((high, self.width, 3), BACK, np.uint8)
         say = lambda text, x, y, color=TEXT: cv2.putText(out, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.4, color, 1, cv2.LINE_AA)
+        out[PAD:PAD + view.shape[0], PAD:PAD + CAMERA] = view
         light = None
         if eyes is not None and len(eyes.views) == 2:
             light = float(np.mean([v.mean() for v in eyes.views]))
             # Like a mirror: the user's left eye on the left.
             for i, (view, share) in enumerate(((eyes.views[1], eyes.weight[1]), (eyes.views[0], eyes.weight[0]))):
                 x = PAD + i * (EYE[0] + PAD)
-                out[PAD:PAD + EYE[1], x:x + EYE[0]] = cv2.resize(cv2.cvtColor(view[:, ::-1], cv2.COLOR_RGB2BGR), EYE)
+                out[eye:eye + EYE[1], x:x + EYE[0]] = cv2.resize(cv2.cvtColor(view[:, ::-1], cv2.COLOR_RGB2BGR), EYE)
                 if self._times and self._times[-1] - self._blink < 0.4:        # a counted blink lights up the frame
-                    cv2.rectangle(out, (x, PAD), (x + EYE[0] - 1, PAD + EYE[1] - 1), ACCENT, 3)
-                y = PAD + EYE[1] + 5
+                    cv2.rectangle(out, (x, eye), (x + EYE[0] - 1, eye + EYE[1] - 1), ACCENT, 3)
+                y = eye + EYE[1] + 5
                 cv2.rectangle(out, (x, y), (x + round(EYE[0] * share), y + 3), ACCENT, -1)
         else:
-            say("No face", PAD, PAD + EYE[1] // 2, WARN)
-        top = PAD + EYE[1] + LINE
+            say("No face", PAD, eye + EYE[1] // 2, WARN)
+            cv2.rectangle(out, (PAD, PAD), (PAD + CAMERA - 1, PAD + view.shape[0] - 1), WARN, 2)
+        top = eye + EYE[1] + LINE
         soft = np.log1p(cv2.GaussianBlur(self.heat, (0, 0), 1.6))
         level = (255 * soft / max(float(soft.max()), 0.2)).astype(np.uint8)
         area = cv2.applyColorMap(cv2.resize(level, self.map, interpolation=cv2.INTER_LINEAR), cv2.COLORMAP_INFERNO)
@@ -92,13 +97,13 @@ class Panel(Overlay):
         cv2.circle(area, tuple(int(v) for v in np.round(np.array(cursor) * scale)), 6, ACCENT, 2, cv2.LINE_AA)
         out[top:top + self.map[1], PAD:PAD + self.map[0]] = area
         rate = (len(self._times) - 1) / max(self._times[-1] - self._times[0], 1e-3) if len(self._times) > 1 else 0
-        y = high - PAD
-        say(f"{rate:.0f} FPS", PAD, y, WARN if rate < SLOW else DIM)
+        x, y = PAD + CAMERA + PAD, PAD + 14
+        say(f"{rate:.0f} FPS", x, y, WARN if rate < SLOW else DIM)
         if light is not None:
-            say(f"light {light:.0f}", PAD + 70, y, DIM)
+            say(f"light {light:.0f}", x, y + LINE, DIM)
         if len(self.path) > 10:
             p = np.array([q[1:] for q in self.path])[-30:]
-            say(f"jitter {np.median(np.linalg.norm(np.diff(p, axis=0), axis=1)):.0f} px", PAD + 150, y, DIM)
+            say(f"jitter {np.median(np.linalg.norm(np.diff(p, axis=0), axis=1)):.0f} px", x, y + 2 * LINE, DIM)
         return out
 
     def _box(self):

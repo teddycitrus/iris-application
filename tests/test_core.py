@@ -602,6 +602,10 @@ def test_the_panel_maps_the_gaze_and_says_when_nobody_is_there():
     p.update((-500, 9000), (0, 0), eyes, 10.0)          # outside the screen
     with_face, without = p.picture((1480, 310), eyes), p.picture((1480, 310), None)
     assert with_face.shape == without.shape and (with_face != without).any()
+    bright = np.zeros((720, 1280, 3), np.uint8)
+    bright[:, :640] = 255                               # the left of the image is the user's right
+    seen = p.picture((1480, 310), eyes, Frame(0.0, bgr=bright))
+    assert seen.shape == with_face.shape and seen[60, 30].max() < 10 and seen[60, 200].min() > 245
     p.hide()
     assert p._box() is None
 

@@ -39,6 +39,7 @@ HOLD = 1.0              # seconds of sitting still before the dots start
 SPEED = 300             # px per second of the moving dot on a 1920 px wide screen
 LAGS = np.arange(0.0, 0.31, 0.05)       # seconds the eyes and the camera may trail the dot
 GIVE_UP = 60.0          # seconds without a face after which the window closes instead of covering the screen
+VIEW, VIEW_EVERY = 480, 0.1     # width of the camera view while the user gets into place, and seconds between pictures
 DIM = 24.0              # frames per second; the camera slows down below this when it lacks light
 GOOD_PX, POOR_PX = 130, 220     # on a 1920 px wide screen
 
@@ -123,6 +124,7 @@ class CalibrationWindow:
         self.seen = 0.0
         self.key = None
         self.model = None
+        self.view, self.viewed = None, 0.0
 
     # Each step below is a generator; every `yield` hands control back to the window for one frame.
 
@@ -163,7 +165,7 @@ class CalibrationWindow:
             self.root.mainloop()
         finally:
             thread.stop()
-            self.root = self.canvas = None
+            self.root = self.canvas = self.view = None
         if failure:
             raise failure[0]
         return self.model
@@ -189,6 +191,16 @@ class CalibrationWindow:
         self.canvas.create_oval(x - ring, y - ring, x + ring, y + ring, outline=RING, width=3 * self.scale)
         self.canvas.create_oval(x - r, y - r, x + r, y + r, fill=DOT, outline="")
 
+    def _camera(self):
+        """What the camera sees, so that the user can check light and position. Never shown during the dots."""
+        frame, now = getattr(self.tracker, "frame", None), time.perf_counter()
+        if frame is None:
+            return
+        if self.view is None or now - self.viewed > VIEW_EVERY:
+            rgb = frame.mirror(int(VIEW * self.scale) & ~1)
+            self.view, self.viewed = tk.PhotoImage(data=b"P6 %d %d 255\n" % rgb.shape[1::-1] + rgb.tobytes()), now
+        self.canvas.create_image(self.px[0] / 2, self.px[1] * 0.84, image=self.view)
+
     # Steps
 
     def _wait_for_face(self, message):
@@ -206,6 +218,7 @@ class CalibrationWindow:
             self.canvas.delete("all")
             self._dot(self.at, min(1, held / 1.5))
             self._text(message if visible else "Your face is not visible to the camera", self.px[1] * 0.62)
+            self._camera()
             if held > 1.5:
                 return
             yield
@@ -229,6 +242,8 @@ class CalibrationWindow:
             need = min(len(rows) / SAMPLES, (now - SETTLE) / COLLECT)
             self.canvas.delete("all")
             self._dot(self.at, float(np.clip(need, 0, 1)))
+            if self.latest is None:
+                self._text("Your face is not visible to the camera", self.px[1] * 0.62)
             if need >= 1 or now > PATIENCE:
                 return goal, rows
             yield
@@ -280,6 +295,7 @@ class CalibrationWindow:
             self.canvas.delete("all")
             self._dot(self.at, 1.0 if there and still else 0.0)
             self._text(text, self.px[1] * 0.4, 30)
+            self._camera()
             if there and (still or now - t0 > 2 * MOVE_TIME):
                 return float(np.median(z))
             yield
