@@ -119,7 +119,7 @@ def test_wild_rays_stay_finite():
 
 def session(rng, noise, lag=0.15, blind=False, lean=True):
     """What the calibration window collects from a simulated person who trails the dot by `lag`."""
-    from iris.calibrate import CHECKS, DOTS, LOOP
+    from iris.calibrate import LOOP, POSTURES
     from iris.tracker import Sample
 
     def look(t, px, origin=(0, -8, 52), head=(0, 0)):
@@ -130,23 +130,73 @@ def session(rng, noise, lag=0.15, blind=False, lean=True):
     path = np.array([[np.interp(t, np.linspace(0, 18, 5), np.array(LOOP)[:, k] * PX[k]) for k in (0, 1)] for t in times])
     at = lambda t: [np.interp(t - lag, times, path[:, k]) for k in (0, 1)]
     followed = [] if blind else [look(t, at(t)) for t in np.arange(0.6, 18, 1 / 30)]
-    still = lambda spots: [(np.array(s) * PX, [look(0, np.array(s) * PX) for _ in range(20)]) for s in spots]
+    seats = [(0, -5, 38), (0, -8, 52), (0, -12, 72)] if lean else [(0, -8, 52)] * 3
+    still = lambda which: [(np.array(s) * PX, [look(0, np.array(s) * PX, seat) for _ in range(20 if not blind else 2)])
+                           for seat, p in zip(seats, POSTURES) for s in p[which]]
     circle = [look(0, (960, 600), (3 * np.cos(a), -8 + 2 * np.sin(a), 52), (9 * np.cos(a), 8 * np.sin(a))) for a in np.linspace(0, 6.3, 180)]
-    back = [look(0, (960, 600), (0, -8 - s / 5, 52 + s)) for s in 14 * np.sin(np.linspace(0, 6.3, 200)) + 10]
-    moves = [(np.array([960.0, 600.0]), seen) for seen in ([circle, back] if lean else [circle])]
-    return np.column_stack([times, path]), followed, still(DOTS), moves, still(CHECKS)
+    return np.column_stack([times, path]), followed, still(1), (np.array([960.0, 600.0]), circle), still(2)
 
 
 def test_a_calibration_session_gives_an_accurate_model_despite_lag():
     from iris.calibrate import fit_session
     model, found = fit_session(PX, CM, *session(np.random.default_rng(0), 0.012))
-    assert model.error_px < 70 and len(found) == 5
+    assert model.error_px < 70 and len(found) == 6
     assert 25 < model.noise_px.mean() < 70 and model.distance == pytest.approx(52)
     # The head circle taught it how much a turned head misleads the gaze estimate.
     turned = [np.linalg.norm(model(d, o) - xy) for d, o, xy in grid(3, head=(6, 8))]
     model.params[-2:] = 0
     unaware = [np.linalg.norm(model(d, o) - xy) for d, o, xy in grid(3, head=(6, 8))]
     assert np.mean(turned) < 0.6 * np.mean(unaware)
+
+
+def test_the_whole_calibration_runs_and_knows_three_ways_of_sitting(monkeypatch):
+    from iris import calibrate
+    from iris.tracker import Sample
+    clock, rng, said, texts = [0.0], np.random.default_rng(0), [], []
+    monkeypatch.setattr(calibrate, "time", type("Clock", (), {"perf_counter": staticmethod(lambda: clock[0])}))
+    window = calibrate.CalibrationWindow(type("Tracker", (), {"lids": Lids()})(), PX, CM, said.append)
+    window.canvas = type("Canvas", (), {"__getattr__": lambda self, name: lambda *a, text="", **k: texts.append(text)})()
+    window.at, steps, z, past = window.px / 2, window._full(), 52.0, []
+    try:
+        while clock[0] < 200:
+            next(steps)
+            clock[0] += 1 / 30
+            text = " ".join(texts[-4:])
+            goal = 36 if "close" in text else 72 if "back" in text else 52 if "middle" in text else z
+            z += np.clip(goal - z, -1, 1)
+            past.append(window.at.copy())
+            head = np.radians(60 * clock[0])
+            turn = (12 * np.cos(head), 8 * np.sin(head)) if "circle" in text else (0, 0)
+            d, o, _ = seen(past[max(0, len(past) - 5)], (0, -8, z), 0.012, rng, turn)
+            window._receive(Sample(clock[0], d, o, np.array([0.9, 0.9]), np.array([False, False]), True))
+            texts.clear() if len(texts) > 500 else None
+    except StopIteration:
+        pass
+    model = window.model
+    assert model is not None and model.error_px < 80 and clock[0] < 130
+    seats = np.exp(model.seats[0][:, 0] * calibration.POSTURE[0])       # distances of the dots
+    assert all((np.abs(seats - z) < 4).sum() >= 9 for z in (36, 52, 72))
+    assert len([s for s in said if "from" in s and "cm" in s]) == 6
+    for z in (36, 52, 72):
+        assert np.mean([np.linalg.norm(model(*seen(xy, (0, -8, z))[:2]) - xy) for _, _, xy in grid(3)]) < 90, z
+
+
+def test_each_way_of_sitting_gets_its_own_correction():
+    # The gaze network reads too low from afar and too high from close up, which no geometry explains.
+    def wrong(xy, z):
+        d, o, _ = seen(xy, (0, -8, z))
+        d = d + [0, 0.03 if z > 55 else -0.03, 0]
+        return d / np.linalg.norm(d), o, np.array(xy, float)
+    model = ScreenModel(PX, CM).fit([wrong(xy, z) for z in (36, 70) for _, _, xy in grid(3)])
+    low = {z: np.mean([(model(d, o) - xy)[1] for d, o, xy in (wrong(s[2], z) for s in grid(4))]) for z in (36, 70)}
+    shift, model.seats = model.seats, None
+    plain = {z: np.mean([(model(d, o) - xy)[1] for d, o, xy in (wrong(s[2], z) for s in grid(4))]) for z in (36, 70)}
+    model.seats = shift
+    assert all(abs(low[z]) < 0.5 * abs(plain[z]) for z in low)
+    # On the way from one to the other the cursor moves smoothly.
+    d, o, _ = seen((960, 600), (0, -8, 50))
+    path = np.array([model(d, o * [1, 1, 0, 1, 1] + [0, 0, z, 0, 0]) for z in np.arange(36, 70, 0.5)])
+    assert np.linalg.norm(np.diff(path, axis=0), axis=1).max() < 25
 
 
 def test_leaning_during_calibration_keeps_it_right_after_sitting_back():

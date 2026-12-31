@@ -1,4 +1,4 @@
-"""Fullscreen calibration: follow a moving dot, look at a few still ones, circle the head, lean, check."""
+"""Fullscreen calibration: still dots in three ways of sitting, a moving dot, a head circle, then a check."""
 
 import copy
 import time
@@ -12,8 +12,18 @@ from .calibration import ScreenModel, condense
 from .tracker import TrackerThread
 
 LOOP = [(0.05, 0.06), (0.95, 0.06), (0.95, 0.94), (0.05, 0.94), (0.05, 0.06)]
-DOTS = [(0.27, 0.28), (0.73, 0.28), (0.5, 0.5), (0.73, 0.72), (0.27, 0.72)]
-CHECKS = [(0.3, 0.45), (0.82, 0.2), (0.62, 0.8), (0.16, 0.22), (0.86, 0.6)]
+# What to say, the dots to look at, and the dots that only test, for each way of sitting
+POSTURES = [
+    ("Lean in close to the screen",
+     [(0.05, 0.06), (0.5, 0.1), (0.95, 0.06), (0.9, 0.5), (0.5, 0.5), (0.1, 0.5), (0.05, 0.94), (0.5, 0.9), (0.95, 0.94)],
+     [(0.7, 0.7), (0.28, 0.25)]),
+    ("Sit in the middle, the way you usually do",
+     [(0.95, 0.06), (0.7, 0.3), (0.3, 0.3), (0.05, 0.06), (0.05, 0.94), (0.3, 0.7), (0.5, 0.5), (0.7, 0.7), (0.95, 0.94)],
+     [(0.85, 0.45), (0.16, 0.6)]),
+    ("Lean all the way back",
+     [(0.95, 0.94), (0.6, 0.9), (0.2, 0.94), (0.05, 0.6), (0.4, 0.55), (0.9, 0.4), (0.95, 0.06), (0.4, 0.08), (0.05, 0.1)],
+     [(0.25, 0.35), (0.65, 0.3)]),
+]
 REFRESH = [(0.5, 0.5), (0.14, 0.18), (0.86, 0.18), (0.86, 0.82), (0.14, 0.82)]
 
 TRAVEL = 0.40           # seconds the dot takes to move
@@ -23,7 +33,9 @@ SAMPLES = 12            # and the fewest samples accepted
 PATIENCE = 4.0          # seconds after which a dot without enough samples is skipped
 BLINKS, BLINK_TIME = 5, 20.0     # double blinks to practise, and seconds after which it goes on without
 HEAD_TIME = 7.0
-LEAN_TIME = 8.0         # people sit back after calibrating, and that shifts everything unless it was seen
+FURTHER = 1.12          # each way of sitting is this many times further away than the one before
+MOVE_TIME = 8.0         # seconds after which it goes on even if the user did not move that far
+HOLD = 1.0              # seconds of sitting still before the dots start
 SPEED = 300             # px per second of the moving dot on a 1920 px wide screen
 LAGS = np.arange(0.0, 0.31, 0.05)       # seconds the eyes and the camera may trail the dot
 GIVE_UP = 60.0          # seconds without a face after which the window closes instead of covering the screen
@@ -38,32 +50,43 @@ def rows_of(visits):
     return [(*condense([(s.direction, s.pose) for s in seen])[:2], xy) for xy, seen in visits if len(seen) >= 5]
 
 
-def fit_session(px, cm, track, followed, visits, moves, checks, memory=()):
-    """Fit everything, measure the error on the check dots before they are added.
-
-    track: (time, x, y) of the moving dot; followed: samples taken meanwhile; visits and checks:
-    (target, samples) per still dot; moves: the same for the head circle and the leaning.
-    Returns (model, [(check dot, estimate)]) or None when too little was seen.
-    """
-    still = rows_of(visits) + rows_of([(xy, seen[i:i + 15]) for xy, seen in moves for i in range(0, len(seen), 15)])
-    check, model, best = rows_of(checks), None, np.inf
-    if len(followed) < 60 or len(still) < 4 or len(check) < 3:
-        return None
-    track = np.array(track)
+def follow_rows(px, cm, track, followed, still, memory=()):
+    """The moving dot as rows, with the delay of eyes and camera that fits best."""
+    if len(followed) < 60:
+        return []
+    track, best, rows = np.array(track), np.inf, []
     chunk = max(5, round(0.8 * len(followed) / (followed[-1].t - followed[0].t)))
+    parts = [followed[i:i + chunk] for i in range(0, len(followed) - chunk + 1, chunk)]
+    looks = [condense([(s.direction, s.pose) for s in part]) for part in parts]
     for lag in LAGS:
         moving = []
-        for i in range(0, len(followed) - chunk + 1, chunk):
-            part = followed[i:i + chunk]
-            d, o, keep = condense([(s.direction, s.pose) for s in part])
+        for part, (d, o, keep) in zip(parts, looks):
             t = np.array([s.t for s in part])[keep] - lag
             moving.append((d, o, np.array([np.interp(t, track[:, 0], track[:, k]).mean() for k in (1, 2)])))
         trial = ScreenModel(px, cm, memory).fit(moving + still)
         off = np.median([np.linalg.norm(trial(d, o) - xy) for d, o, xy in moving])
         if off < best:
-            model, best, rows = trial, off, moving + still
-    found = [(xy, model(d, o)) for d, o, xy in check]
-    model.error_px = float(np.mean([np.linalg.norm(p - xy) for xy, p in found]))
+            best, rows = off, moving
+    return rows
+
+
+def fit_session(px, cm, track, followed, visits, circle, checks, memory=()):
+    """Fit everything, measure the error on the check dots before they are added.
+
+    track: (time, x, y) of the moving dot; followed: samples taken meanwhile; visits and checks:
+    (target, samples) per still dot, in all postures; circle: the same for the head circle.
+    Returns (model, [(check dot, estimate, distance in cm)]) or None when too little was seen.
+    """
+    still, check = rows_of(visits), rows_of(checks)
+    if len(still) < 9 or len(check) < 3:
+        return None
+    xy, seen = circle
+    turning = rows_of([(xy, seen[i:i + 15]) for i in range(0, len(seen), 15)])
+    rows = still + turning
+    rows += follow_rows(px, cm, track, followed, rows, memory)
+    model = ScreenModel(px, cm, memory).fit(rows)
+    found = [(xy, model(d, o), float(o[2])) for d, o, xy in check]
+    model.error_px = float(np.mean([np.linalg.norm(p - xy) for xy, p, _ in found]))
     model.fit(rows + check)
     spread = []
     for _, seen in visits + checks:
@@ -71,10 +94,10 @@ def fit_session(px, cm, track, followed, visits, moves, checks, memory=()):
             p = model(np.array([s.direction for s in seen]), np.array([s.pose for s in seen]))
             spread.append(np.clip(p - np.median(p, 0), -250, 250))
     model.noise_px = np.clip(np.sqrt((np.concatenate(spread) ** 2).mean(0)), 15, 150)
-    everyone = followed + [s for _, seen in visits + checks for s in seen]
+    everyone = [s for _, seen in visits + checks for s in seen]
     model.eyes_open = np.median([s.openness for s in everyone], 0)
     model.distance = float(np.median([s.pose[2] for s in everyone]))
-    model.rate = 1 / float(np.median(np.diff([s.t for s in followed])))
+    model.rate = 1 / float(np.median([np.median(np.diff([s.t for s in seen])) for _, seen in visits if len(seen) >= 5]) or 1)
     return model, found
 
 
@@ -239,22 +262,48 @@ class CalibrationWindow:
             yield
         return track, [r for r in rows if r.t > t0 + 0.6]
 
-    def _full(self):
-        yield from self._wait_for_face("Follow the dot with your eyes")
+    def _sit(self, text, further_than=0.0):
+        """Ask for a way of sitting and wait until the user is there and holds still. Returns the distance."""
+        self.at, t0, past = self.px / 2, time.perf_counter(), deque()
         while True:
-            track, followed = yield from self._follow()
-            visits, checks = [], []
-            for spot in DOTS:
-                visits.append((yield from self._visit(spot)))
-            moves = [(yield from self._move("Keep your eyes on the dot and slowly turn your head in a circle", HEAD_TIME)),
-                     (yield from self._move("Keep your eyes on the dot and slowly lean back, then forward", LEAN_TIME))]
-            for spot in CHECKS:
-                checks.append((yield from self._visit(spot)))
-            result = fit_session(self.px, self.cm, track, followed, visits, moves, checks, self.memory)
+            now, sample = time.perf_counter(), self.latest
+            if sample is None:
+                yield from self._wait_for_face(text)
+                t0, past = time.perf_counter(), deque()
+                continue
+            past.append((now, sample.pose[2]))
+            while now - past[0][0] > HOLD:
+                past.popleft()
+            z = [p for _, p in past]
+            there = now - t0 > 2.0 and (min(z) > FURTHER * further_than or now - t0 > MOVE_TIME)
+            still = max(z) < 1.05 * min(z)
+            self.canvas.delete("all")
+            self._dot(self.at, 1.0 if there and still else 0.0)
+            self._text(text, self.px[1] * 0.4, 30)
+            if there and (still or now - t0 > 2 * MOVE_TIME):
+                return float(np.median(z))
+            yield
+
+    def _full(self):
+        yield from self._wait_for_face("Look at each dot with your eyes")
+        while True:
+            visits, checks, distance = [], [], 0.0
+            for text, dots, tests in POSTURES:
+                distance = yield from self._sit(text, distance)
+                for spot in dots:
+                    visits.append((yield from self._visit(spot)))
+                if text is POSTURES[1][0]:
+                    track, followed = yield from self._follow()
+                    circle = yield from self._move("Keep your eyes on the dot and slowly turn your head in a circle", HEAD_TIME)
+                for spot in tests:
+                    checks.append((yield from self._visit(spot)))
+            result = fit_session(self.px, self.cm, track, followed, visits, circle, checks, self.memory)
             if result:
-                model = result[0]
-                self.log(f"Calibration: {model.error_px:.0f} px mean error on {len(result[1])} unseen dots, "
+                model, found = result
+                self.log(f"Calibration: {model.error_px:.0f} px mean error on {len(found)} unseen dots, "
                          f"scatter {model.noise_px[0]:.0f} x {model.noise_px[1]:.0f} px")
+                for xy, p, z in found:
+                    self.log(f"  from {z:.0f} cm: {np.linalg.norm(p - xy):.0f} px, {abs(p[1] - xy[1]):.0f} px {'low' if p[1] > xy[1] else 'high'}")
             if not (yield from self._result(result)):
                 self.model.blink = yield from self._practice()
                 return
@@ -311,7 +360,7 @@ class CalibrationWindow:
             left = wait - (time.perf_counter() - t0)
             self.canvas.delete("all")
             if result is not None:
-                for xy, p in found:
+                for xy, p, _ in found:
                     self.canvas.create_line(*xy, *p, fill=RING, width=2 * self.scale)
                     for q, c, r in ((xy, DOT, 5), (p, ACCENT, 7)):
                         r *= self.scale

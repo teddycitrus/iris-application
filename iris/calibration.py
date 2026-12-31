@@ -27,6 +27,10 @@ MEMORY_NOISE = 7.5      # cm; dots of those earlier calibrations. Trusted more, 
 MEMORY_DOTS = 80        # more dots than this count less each, so old sittings never outvote the new one
 SESSIONS = 6            # calibrations remembered
 WORTH = 150.0           # px at 1920; one that came out worse is not remembered
+SHIFT = 2.0             # cm; how far a way of sitting may move the cursor beyond what the geometry explains
+SHIFT_NOISE = 2.5       # cm; how much of a dot's miss is chance and not the way of sitting
+POSTURE = np.array([0.2, 4.0, 12.0])    # log distance, eye height in cm and head pitch that make it another way of sitting
+TURNED = 10.0           # degrees; dots seen with the head turned this far say nothing about sitting
 CLICK_NOISE = 1.2       # cm; clicks are recent, so they outweigh the original calibration
 FLATTEST = 0.4          # cosine; a screen is not looked at from a flatter angle than this
 HUBER = 1.0             # samples further off than this many deviations lose influence
@@ -93,6 +97,11 @@ def solve(direction, pose, target, noise, start=None, spread=None):
     return p
 
 
+def posture(pose):
+    pose = np.asarray(pose, float)
+    return np.stack([np.log(pose[:, 2]), pose[:, 1], pose[:, 4]], 1) / POSTURE
+
+
 class ScreenModel:
     """Fitted mapping for one user, one screen and one camera position."""
 
@@ -105,6 +114,7 @@ class ScreenModel:
         noise = MEMORY_NOISE * max(1.0, len(memory) / MEMORY_DOTS) ** 0.5
         self.memory = [(*r[:3], noise) for r in memory]     # the same from earlier calibrations
         self.clicks = []
+        self.seats = None       # (posture, screen point, weight) of the dots, see `shift`
         self.noise_px = np.array([60.0, 60.0])
         self.error_px = None
         self.eyes_open = None   # usual lid gap of each eye, cm
@@ -123,8 +133,32 @@ class ScreenModel:
 
     def __call__(self, direction, pose):
         single = np.ndim(direction) == 1
-        out = self.to_px(project(self.params, np.atleast_2d(direction), np.atleast_2d(pose) - self.facing))
+        pose = np.atleast_2d(pose)
+        out = project(self.params, np.atleast_2d(direction), pose - self.facing)
+        out = self.to_px(out + self.shift(out, pose))
         return out[0] if single else out
+
+    def shift(self, cm, pose):
+        """What the geometry gets wrong for this way of sitting: the misses of the dots, those seen from a
+        similar seat counting most. It fades from one posture to the next, so nothing ever jumps."""
+        return 0.0 if self.seats is None else self._alike(posture(pose), cm, *self.seats[:2]) @ self.seats[2]
+
+    def _alike(self, seat, cm, seats, cms):
+        near = np.exp(-((seat[:, None] - seats[None]) ** 2).sum(2) / 2)
+        half = self.cm / 2
+        spot = lambda c: (c - [0, half[1]]) / half
+        return SHIFT ** 2 * near * (1 + spot(cm) @ spot(cms).T)
+
+    def _learn_shift(self):
+        self.seats = None
+        rows = [r for r in self.samples + self.clicks if abs(r[1][3] - self.facing[3]) < TURNED]
+        if not rows:
+            return
+        d, o, t = (np.array([r[i] for r in rows]) for i in range(3))
+        cm, seat = project(self.params, d, o - self.facing), posture(o)
+        noise = np.array([min(r[3], SHIFT_NOISE) for r in rows])
+        noise *= np.maximum(1, np.linalg.norm(t - cm, axis=1) / (2 * noise)) ** 2       # a dot far off was not looked at
+        self.seats = seat, cm, np.linalg.solve(self._alike(seat, cm, seat, cm) + np.diag(noise ** 2), t - cm)
 
     def fit(self, samples=None):
         """`samples` holds (direction, pose, target px); clicks learned later are kept apart."""
@@ -137,6 +171,7 @@ class ScreenModel:
         rows = self.samples + self.clicks + self.memory
         d, o, t = (np.array([r[i] for r in rows]) for i in range(3))
         self.params = solve(d, o - self.facing, t, [r[3] for r in rows], start=self.params)
+        self._learn_shift()
         return self
 
     def add_click(self, direction, pose, px, limit_px=350.0):
@@ -182,6 +217,7 @@ class ScreenModel:
             m.eyes_open = None if data["eyes_open"] is None else np.array(data["eyes_open"])
             m.samples, m.clicks = unpack(data["samples"]), unpack(data["clicks"])
             m.memory = unpack(data.get("memory", []))
+            m._learn_shift()
             return m
         except (OSError, ValueError, KeyError, TypeError):
             return None

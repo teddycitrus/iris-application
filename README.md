@@ -70,7 +70,8 @@
 Iris turns an ordinary webcam into an eye mouse for Windows. The cursor goes where you look, and blinks click. Everything runs on the laptop. Built at Hack The Valley X at UTSC, where it won the Future Impact category and placed 4th overall.
 
 * **Gaze cursor**: two small networks that see nothing but the eyes give a gaze ray, and geometry turns it into a point on your screen. The head pose is only used to cut out the eyes and to cancel head movement
-* **Per-user calibration**: about a minute of following dots fits a model of your eyes, camera and screen, then tests itself on dots it has not seen
+* **Per-user calibration**: about a minute and a half of looking at dots, up close, in the middle and leaned back, fits a model of your eyes, camera and screen, then tests itself on dots it has not seen
+* **Follows your posture**: your distance, height and head tilt, read from the face in every frame, decide which correction applies, and it blends from one way of sitting to the next while you move
 * **Steady cursor**: a fixation filter holds still while you look at something and jumps when you look away, instead of trailing behind
 * **Picks buttons for you**: the buttons near your gaze are outlined and take turns being selected, so small ones side by side can be clicked without pixel precision
 * **Remembers how you sit**: the last six good calibrations count a little in every new one, which helps in seats the new one never saw
@@ -133,7 +134,7 @@ What happens to every frame, in order:
 2. MediaPipe's landmark network runs on a crop placed by the previous frame. The face detector runs only when there is no such crop. After 2 s without a face Iris checks about 5 times a second.
 3. Head pose comes from 16 points on the eye corners and nose. It says where the eyes are and how the head is turned, and never moves the cursor by itself.
 4. The eyes are cut out as seen from straight ahead at 60 cm: 160x96 around each eye, and a 256x64 strip with both. The first network reads one eye at a time and says how much to trust it, so an eye hidden by a turned head counts less. The strip network adds 40%. Without an NPU or GPU only the first one runs.
-5. The gaze ray is intersected with the screen plane, using the twelve numbers calibration found for you.
+5. The gaze ray is intersected with the screen plane, using the twelve numbers calibration found for you. What those get wrong for the way you sit right now is added on top: the misses of the calibration dots, those seen from a similar seat counting most.
 6. A blink is a quick dip and rise of both lids, measured against where they were a moment before, so it counts even when no frame shows the eye shut. A small bounce on the way makes it two, because between quick blinks the eye hardly opens. How deep and how close together is learned from you. Clicks need the eyes to have rested for 0.4 s first, or an item to have been outlined for 0.3 s, because people blink while they look around.
 7. The fixation filter averages the current resting point (up to 75 samples). It restarts when recent samples disagree with older ones by more than chance, measured in units of your own noise, and at least two samples must agree. After 2 s on one point it no longer creeps downwards, because lids droop while staring.
 8. When the eyes have rested for 0.35 s, a second thread asks Windows what can be clicked around that point. Title bars that programs draw themselves are measured pixel by pixel with hit tests. One item is selected at once. Several take turns for 1.25 s each, starting with the nearest, for three rounds. Looking away ends it.
@@ -165,10 +166,11 @@ Calibration solves for physical quantities, not free regression weights:
 
 ```mermaid
 flowchart LR
-    dots["13 dots"] --> rows["One robust row per dot<br/><sub>ray, eye position, target</sub>"]
-    head["Head circle, leaning<br/><sub>15 s, eyes on one dot</sub>"] --> rows
+    dots["27 still dots<br/><sub>9 close, 9 middle, 9 back</sub>"] --> rows["One robust row per dot<br/><sub>ray, eye position, target</sub>"]
+    head["Moving dot, head circle<br/><sub>25 s, in the middle</sub>"] --> rows
     rows --> fit["Maximum a posteriori fit<br/><sub>eye axis, lens, tilt, offset, gain</sub>"]
-    fit --> check["5 unseen dots<br/><sub>error shown to the user</sub>"]
+    fit --> shift["Correction per posture<br/><sub>what the fit leaves at each dot</sub>"]
+    shift --> check["6 unseen dots<br/><sub>2 per posture, error shown</sub>"]
     check -->|"good"| final["Refit on everything"] --> blinks["Blink practice<br/><sub>5 double blinks</sub>"]
     check -->|"poor"| dots
     clicks(["Mouse clicks and<br/>picked buttons"]) -.-> final
@@ -259,7 +261,7 @@ The first run opens the calibration. After that Iris starts straight away with t
 
 ### Calibration
 
-Follow the dot with your eyes. When asked, keep looking at it and turn your head in a slow circle, then lean back and forward. Iris then shows five test dots, where it thought you were looking, and the average error. A poor result repeats by itself and says what is probably wrong. Last, double blink a few times the way you naturally do. If nobody is in front of the camera for a minute, the calibration closes itself.
+Look at each dot with your eyes. Iris asks you to lean in close, then to sit the way you usually do, then to lean all the way back, and shows dots in each. They start once you hold still. In the middle you also follow a moving dot, then keep your eyes on one and turn your head in a slow circle. Iris then shows the six test dots, where it thought you were looking, and the average error. A poor result repeats by itself and says what is probably wrong. Last, double blink a few times the way you naturally do. If nobody is in front of the camera for a minute, the calibration closes itself.
 
 Refresh whenever the cursor has drifted, for example after changing how you sit. Clicking things with the real mouse and picking outlined buttons do the same job without being asked. A blink click on nothing in particular teaches nothing, because it would only confirm its own error.
 
@@ -283,17 +285,17 @@ Refresh whenever the cursor has drifted, for example after changing how you sit.
 | | distance from the point looked at | worst person | wander while resting | frames without any movement |
 |---|---|---|---|---|
 | Iris 2.0 | 666 (661) | 680 | 14 (15) | 9% |
-| Iris 3 | **116 (130)** | 271 | 23 (33) | 58% |
+| Iris 3 | **126 (129)** | 273 | 22 (34) | 58% |
 
-Iris 2.0 looks steady because it hardly follows the eyes: while they covered the whole screen, its cursor covered 31 px. On a 14 inch laptop 116 px is about 1.8 cm, or 2.1 degrees. The best person averaged 45 px. An earlier version that also looked at the nose reached 102 (115) px on these people, who sat still, and was the worst of all networks once a head turned.
+Iris 2.0 looks steady because it hardly follows the eyes: while they covered the whole screen, its cursor covered 31 px. On a 14 inch laptop 126 px is about 2 cm, or 2.3 degrees. The best person averaged 44 px. These people sat in one place, so the correction per posture does nothing for them. An earlier version that also looked at the nose reached 102 (115) px on these people, who sat still, and was the worst of all networks once a head turned.
 
 What is left is mostly drift: people shift in their seats after calibrating. Learning removes it. Offset of the resting cursor in the last recording, half an hour after calibration:
 
 | clicks learned from | median (mean) |
 |---|---|
-| none | 116 (127) |
-| 4 | 76 (90) |
-| 13 | **71 (83)** |
+| none | 118 (127) |
+| 4 | 72 (86) |
+| 13 | **65 (81)** |
 
 **Filter.** The same recorded gaze through each smoother this project has used:
 
