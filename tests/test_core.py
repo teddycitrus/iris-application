@@ -691,3 +691,21 @@ def test_the_virtual_camera_points_at_its_target():
     assert abs(x - 128) < 3 and abs(y - 32) < 3
     # Looking straight into that camera means looking back along the line from the target to it.
     assert np.allclose(to_camera((0.0, 0.0), turn), -target / np.linalg.norm(target))
+
+
+def test_both_networks_can_be_the_users_own(tmp_path, monkeypatch):
+    from iris import gaze
+    loaded = []
+    net = type("Net", (), {"device": "NPU"})
+    monkeypatch.setattr(gaze, "load", lambda path, device: loaded.append(path.parent) or net())
+    monkeypatch.setattr(gaze, "data_dir", lambda: tmp_path)
+    names = [gaze.GazeEstimator().name]
+    for name in ("gaze_eye", "gaze_eyes"):
+        (tmp_path / f"{name}.xml").write_text("x")
+        (tmp_path / f"{name}.bin").write_bytes(name.encode())
+        g = gaze.GazeEstimator()
+        names.append(g.name)
+        assert g.personal and g.share == (gaze.SHARE if name == "gaze_eye" else gaze.OWN_SHARE)
+    assert len(set(names)) == 3                         # a calibration made with other networks is not used
+    assert loaded == [gaze.MODELS] * 2 + [tmp_path, gaze.MODELS] + [tmp_path] * 2
+    assert gaze.GazeEstimator(personal=False).name == names[0]

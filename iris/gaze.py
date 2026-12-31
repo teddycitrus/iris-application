@@ -38,6 +38,7 @@ STRIP = (1300.0, (256, 64))     # both eyes, 12 x 3 cm
 CORNERS = ((33, 133), (362, 263))                       # landmarks: the user's right eye, left eye
 CENTERS = (MODEL[:2].mean(0), MODEL[2:4].mean(0))       # the same two eyes on the head model
 SHARE = 0.4                     # weight of the strip network in the average
+OWN_SHARE = 0.6                 # the same once it was trained on the user too
 
 # direction: unit gaze vector; pose: point between the eyes in cm, then head yaw to the user's
 # right and pitch down in degrees; openness: lid gap of the user's right and left eye, cm;
@@ -88,17 +89,22 @@ def to_camera(angles, turn):
 
 
 class GazeEstimator:
-    """`personal`: prefer a network trained on this user, `gaze_eye.xml` in the data folder."""
+    """`personal`: prefer networks trained on this user, `gaze_eye.xml` and `gaze_eyes.xml` in the data folder."""
 
     def __init__(self, device="AUTO", personal=True):
-        own = data_dir() / "gaze_eye.xml"
-        path = own if personal and own.exists() else MODELS / "gaze_eye.xml"
+        own, second = data_dir() / "gaze_eye.xml", data_dir() / "gaze_eyes.xml"
+        self.personal = personal and own.exists()
+        path = own if self.personal else MODELS / "gaze_eye.xml"
         self.eye = load(path, device)
         self.device = self.eye.device
-        self.name = f"{zlib.crc32(path.with_suffix('.bin').read_bytes()):08x}"      # a calibration only fits its network
-        self.personal = path == own
+        code = zlib.crc32(path.with_suffix(".bin").read_bytes())
         # The second network is free on an NPU or GPU and too slow without one.
-        self.strip = None if self.device == "CPU" else load(MODELS / "gaze_eyes.xml", self.device)
+        both = self.personal and second.exists() and self.device != "CPU"
+        self.strip = None if self.device == "CPU" else load(second if both else MODELS / "gaze_eyes.xml", self.device)
+        self.share = OWN_SHARE if both else SHARE
+        if both:
+            code = zlib.crc32(second.with_suffix(".bin").read_bytes(), code)
+        self.name = f"{code:08x}"       # a calibration only fits the networks it was made with
         self.pose = None
         self.views, self.weight = [], np.zeros(2)       # what the network saw last, for the test view
 
@@ -134,8 +140,8 @@ class GazeEstimator:
         if self.strip:
             view, turn = straight_view(frame, rotation, origin, camera, *STRIP)
             if view is not None:
-                direction = (1 - SHARE) * direction + SHARE * to_camera(self.strip(equalized(view)[None])[0], turn)
-                start = (1 - SHARE) * start + SHARE * origin
+                direction = (1 - self.share) * direction + self.share * to_camera(self.strip(equalized(view)[None])[0], turn)
+                start = (1 - self.share) * start + self.share * origin
         direction /= np.linalg.norm(direction)
         gaps = [np.linalg.norm(points[list(a), :2] - points[list(b), :2], axis=1).mean() for a, b in LIDS]
         return Gaze(direction, np.r_[start, np.degrees(head)], np.array(gaps) * origin[2] / f)
