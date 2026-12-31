@@ -73,7 +73,7 @@ Iris turns an ordinary webcam into an eye mouse for Windows. The cursor goes whe
 * **Per-user calibration**: about a minute of following dots fits a model of your eyes, camera and screen, then tests itself on dots it has not seen
 * **Steady cursor**: a fixation filter holds still while you look at something and jumps when you look away, instead of trailing behind
 * **Picks buttons for you**: the buttons near your gaze are outlined and take turns being selected, so small ones side by side can be clicked without pixel precision
-* **Remembers how you sit**: the last six good calibrations count in every new one, so a single minute in one seat is enough for the others
+* **Remembers how you sit**: the last six good calibrations count a little in every new one, which helps in seats the new one never saw
 * **Keeps learning**: every click with the real mouse, and every button you pick, corrects the calibration for how you sit now
 * **Light**: 30 frames per second on about a third of one CPU core on a laptop with an NPU
 

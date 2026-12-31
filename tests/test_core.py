@@ -189,7 +189,7 @@ def test_earlier_calibrations_help_in_a_seat_this_one_never_saw(tmp_path):
     assert len(memory) == 27
     tries = [[look(s, (0, -8, 66)) for s in spots] for _ in range(8)]
     with_it, without = (np.mean([off(ScreenModel(PX, CM, m).fit(now)) for now in tries]) for m in (memory, ()))
-    assert with_it < 0.75 * without
+    assert with_it < 0.85 * without
     assert c.recall(PX, "another network", path) == [] and c.recall((1280, 800), "a", path) == []
     m.error_px = 400.0
     assert not c.remember(m, "a", path)
@@ -197,6 +197,15 @@ def test_earlier_calibrations_help_in_a_seat_this_one_never_saw(tmp_path):
         m.error_px = 80.0
         c.remember(m, "a", path)
     assert len(c.recall(PX, "a", path)) == 9 * c.SESSIONS
+
+
+def test_an_offset_of_earlier_sittings_does_not_move_the_cursor():
+    spots = [(x, y) for x in (200, 960, 1720) for y in (100, 600, 1100)]
+    now = [seen(s) for s in spots]
+    earlier = [(d, o, cm(xy - [0, 80])) for d, o, xy in now]        # the same looks, 80 px higher
+    low = lambda m: np.mean([(m(d, o) - xy)[1] for d, o, xy in now])
+    pull = [abs(low(ScreenModel(PX, CM, earlier * n).fit(now)) - low(ScreenModel(PX, CM).fit(now))) for n in (3, 9, 30)]
+    assert pull[0] < 40 and pull[2] < pull[1] + 5
 
 
 def test_a_session_without_a_face_is_refused():
