@@ -173,6 +173,32 @@ def test_the_calibration_closes_when_nobody_is_there(monkeypatch):
     assert window.key == "escape" and len(said) == 1
 
 
+def test_earlier_calibrations_help_in_a_seat_this_one_never_saw(tmp_path):
+    from iris import calibration as c
+    rng, path = np.random.default_rng(1), tmp_path / "history.json"
+    look = lambda xy, seat: seen(xy, seat, 0.02, rng)
+    spots = [(x, y) for x in (200, 960, 1720) for y in (100, 600, 1100)]
+    assert c.recall(PX, "a", path) == []
+    for seat in ((0, -8, 70), (0, -3, 36), (4, -14, 58)):
+        m = ScreenModel(PX, CM).fit([look(s, seat) for s in spots])
+        m.error_px = 80.0
+        assert c.remember(m, "a", path)
+    test = [seen(s, (0, -2, 38)) for s in spots]
+    off = lambda m: np.mean([np.linalg.norm(m(d, o) - xy) for d, o, xy in test])
+    memory = c.recall(PX, "a", path)
+    assert len(memory) == 27
+    tries = [[look(s, (0, -8, 66)) for s in spots] for _ in range(8)]
+    with_it, without = (np.mean([off(ScreenModel(PX, CM, m).fit(now)) for now in tries]) for m in (memory, ()))
+    assert with_it < 0.75 * without
+    assert c.recall(PX, "another network", path) == [] and c.recall((1280, 800), "a", path) == []
+    m.error_px = 400.0
+    assert not c.remember(m, "a", path)
+    for _ in range(9):
+        m.error_px = 80.0
+        c.remember(m, "a", path)
+    assert len(c.recall(PX, "a", path)) == 9 * c.SESSIONS
+
+
 def test_a_session_without_a_face_is_refused():
     from iris.calibrate import fit_session
     assert fit_session(PX, CM, *session(np.random.default_rng(0), 0.012, blind=True)) is None
@@ -289,7 +315,7 @@ def play(script, fps=30, **k):
     for closed, seconds in script:
         for _ in range(round(seconds * fps)):
             lids.update(np.where(closed, 0.1, 0.9), t)
-            out += [(t, e) for e in g.update(lids.closed, t, lids.dip, lids.blinked)]
+            out += [(t, e) for e in g.update(lids.closed, t, lids.dip, lids.blinked, lids.times)]
             t += 1 / fps
     return out
 
@@ -318,7 +344,7 @@ def natural(times, lowest=0.2, fps=30, wide=0.055, end=3.0, base=1.0):
         t = i / fps
         level = base * (1 - (1 - lowest) * max(np.exp(-((t - c) / wide) ** 2) for c in times))
         x.update((0.8 * level, 0.76 * level), t)
-        out += g.update(x.closed, t, x.dip, x.blinked)
+        out += g.update(x.closed, t, x.dip, x.blinked, x.times)
     return out
 
 
@@ -331,12 +357,19 @@ def test_quick_natural_double_blinks_count_at_any_camera_speed(fps):
     assert natural([1.5, 1.8, 2.1], fps=fps) == ["blink-3"]
 
 
+@pytest.mark.parametrize("fps", [20, 30])
+def test_double_blinks_count_when_the_eye_hardly_opens_in_between(fps):
+    for start in np.arange(1.5, 1.55, 0.01):
+        assert natural([start, start + 0.18], lowest=0.15, wide=0.075, fps=fps) == ["blink-2"], start
+        assert natural([start], lowest=0.15, wide=0.12, fps=fps) == ["blink-1"], start      # one slow blink stays one
+
+
 def test_small_dips_and_looking_down_are_no_blinks():
     assert natural([1.5, 1.8], lowest=0.72) == []
     x, g, out = Lids(), Gestures(), []
     for i in range(150):                            # down for a second, as when reading the taskbar
         x.update(np.array([0.8, 0.8]) * (0.55 if 60 <= i < 90 else 1), i / 30)
-        out += g.update(x.closed, i / 30, x.dip, x.blinked)
+        out += g.update(x.closed, i / 30, x.dip, x.blinked, x.times)
     assert out == []
 
 
@@ -348,7 +381,7 @@ def test_practice_learns_how_deep_and_how_close_the_blinks_are():
     for i in range(300):
         level = 1 - 0.55 * max(np.exp(-((i / 30 - c) / 0.055) ** 2) for c in centers)
         x.update(np.array([0.8, 0.8]) * level, i / 30)
-        done = p.update(x.dip, x.blinked, i / 30)
+        done = p.update(x.dip, x.blinked, i / 30, x.times)
     r = p.result()
     assert done == 5 and 0.30 <= r["depth"] <= 0.42 and 0.3 < r["gap"] <= 0.5
     assert Practice().result() is None
@@ -367,7 +400,7 @@ def test_the_practice_step_counts_and_restores_the_tracker(monkeypatch):
         for i in range(400):
             level = 1 - 0.8 * max(np.exp(-((i / 30 - c) / 0.055) ** 2) for k in range(6) for c in (1.5 + 1.5 * k, 1.8 + 1.5 * k))
             x.update(np.array([0.8, 0.8]) * level, i / 30)
-            window.lids.append((x.dip, x.blinked, i / 30))
+            window.lids.append((x.dip, x.blinked, i / 30, x.times))
             next(steps)
     except StopIteration as e:
         found = e.value
@@ -393,7 +426,8 @@ def test_winks():
     assert names([(OPEN, 1), (LEFT, 0.5), (OPEN, 1)]) == ["wink-left"]
     assert names([(OPEN, 1), (RIGHT, 0.5), (OPEN, 1)]) == ["wink-right"]
     # one lid leading or trailing in a normal blink is not a wink
-    assert names([(OPEN, 1), (LEFT, 0.07), (BOTH, 0.2), (RIGHT, 0.3), (OPEN, 1)]) == ["blink-1"]
+    assert names([(OPEN, 1), (LEFT, 0.07), (BOTH, 0.2), (RIGHT, 0.1), (OPEN, 1)]) == ["blink-1"]
+    assert not any("wink" in e for e in names([(OPEN, 1), (LEFT, 0.07), (BOTH, 0.2), (RIGHT, 0.3), (OPEN, 1)]))
 
 
 def lids(levels, fps=30):

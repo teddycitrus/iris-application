@@ -38,7 +38,7 @@ def rows_of(visits):
     return [(*condense([(s.direction, s.pose) for s in seen])[:2], xy) for xy, seen in visits if len(seen) >= 5]
 
 
-def fit_session(px, cm, track, followed, visits, moves, checks):
+def fit_session(px, cm, track, followed, visits, moves, checks, memory=()):
     """Fit everything, measure the error on the check dots before they are added.
 
     track: (time, x, y) of the moving dot; followed: samples taken meanwhile; visits and checks:
@@ -58,7 +58,7 @@ def fit_session(px, cm, track, followed, visits, moves, checks):
             d, o, keep = condense([(s.direction, s.pose) for s in part])
             t = np.array([s.t for s in part])[keep] - lag
             moving.append((d, o, np.array([np.interp(t, track[:, 0], track[:, k]).mean() for k in (1, 2)])))
-        trial = ScreenModel(px, cm).fit(moving + still)
+        trial = ScreenModel(px, cm, memory).fit(moving + still)
         off = np.median([np.linalg.norm(trial(d, o) - xy) for d, o, xy in moving])
         if off < best:
             model, best, rows = trial, off, moving + still
@@ -90,13 +90,13 @@ def refreshed(model, rows, worst):
 
 
 class CalibrationWindow:
-    def __init__(self, tracker, screen_px, screen_cm, log=print):
-        self.tracker, self.log = tracker, log
+    def __init__(self, tracker, screen_px, screen_cm, log=print, memory=()):
+        self.tracker, self.log, self.memory = tracker, log, memory
         self.px, self.cm = np.array(screen_px, float), screen_cm
         self.scale = screen_px[1] / 1080
         self.inbox = deque(maxlen=600)
         self.latest = None
-        self.lids = deque(maxlen=300)   # (dip, blinked, time) of every frame
+        self.lids = deque(maxlen=300)   # (dip, blinked, time, times) of every frame
         self.seen = 0.0
         self.key = None
         self.model = None
@@ -150,7 +150,7 @@ class CalibrationWindow:
             self.latest = None
             return
         self.latest, self.seen = sample, time.perf_counter()
-        self.lids.append((sample.dip, sample.blinked, sample.t))
+        self.lids.append((sample.dip, sample.blinked, sample.t, sample.times))
         if sample.steady:
             self.inbox.append(sample)
 
@@ -250,7 +250,7 @@ class CalibrationWindow:
                      (yield from self._move("Keep your eyes on the dot and slowly lean back, then forward", LEAN_TIME))]
             for spot in CHECKS:
                 checks.append((yield from self._visit(spot)))
-            result = fit_session(self.px, self.cm, track, followed, visits, moves, checks)
+            result = fit_session(self.px, self.cm, track, followed, visits, moves, checks, self.memory)
             if result:
                 model = result[0]
                 self.log(f"Calibration: {model.error_px:.0f} px mean error on {len(result[1])} unseen dots, "

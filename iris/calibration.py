@@ -22,6 +22,10 @@ NAMES = ("kx", "ky", "lens", "ax", "ay", "ox", "oy", "gx", "gy", "size", "hx", "
 SPREAD = np.array([0.05, 0.05, 0.25, 0.20, 0.05, 3.0, 3.0, 0.12, 0.12, 0.05, 0.20, 0.20])
 SIZE = NAMES.index("size")
 SAMPLE_NOISE = 4.0      # cm; one dot is wrong by about 2 cm, but trusting dots less extrapolates better
+KNOWN_NOISE = 2.5       # cm; the same once earlier calibrations say how this user looks from other seats
+MEMORY_NOISE = 3.75     # cm; dots of those earlier calibrations
+SESSIONS = 6            # calibrations remembered
+WORTH = 150.0           # px at 1920; one that came out worse is not remembered
 CLICK_NOISE = 1.2       # cm; clicks are recent, so they outweigh the original calibration
 FLATTEST = 0.4          # cosine; a screen is not looked at from a flatter angle than this
 HUBER = 1.0             # samples further off than this many deviations lose influence
@@ -91,12 +95,13 @@ def solve(direction, pose, target, noise, start=None, spread=None):
 class ScreenModel:
     """Fitted mapping for one user, one screen and one camera position."""
 
-    def __init__(self, screen_px, screen_cm):
+    def __init__(self, screen_px, screen_cm, memory=()):
         self.px = np.asarray(screen_px, float)
         self.cm = np.asarray(screen_cm, float)
         self.params = np.zeros(len(NAMES))
         self.facing = np.zeros(5)       # how the head was turned during calibration
         self.samples = []       # (direction, pose, target cm, noise)
+        self.memory = [(*r[:3], MEMORY_NOISE) for r in memory]     # the same from earlier calibrations
         self.clicks = []
         self.noise_px = np.array([60.0, 60.0])
         self.error_px = None
@@ -123,10 +128,11 @@ class ScreenModel:
         """`samples` holds (direction, pose, target px); clicks learned later are kept apart."""
         if samples is not None:
             self.facing[3:] = np.median([o[3:] for _, o, _ in samples], 0)
-            self.samples = [(np.asarray(d, float), np.asarray(o, float), self.to_cm(t)[0], SAMPLE_NOISE)
+            noise = KNOWN_NOISE if self.memory else SAMPLE_NOISE
+            self.samples = [(np.asarray(d, float), np.asarray(o, float), self.to_cm(t)[0], noise)
                             for d, o, t in samples]
             self.clicks = []
-        rows = self.samples + self.clicks
+        rows = self.samples + self.clicks + self.memory
         d, o, t = (np.array([r[i] for r in rows]) for i in range(3))
         self.params = solve(d, o - self.facing, t, [r[3] for r in rows], start=self.params)
         return self
@@ -150,6 +156,7 @@ class ScreenModel:
             "noise_px": np.asarray(self.noise_px).tolist(), "error_px": self.error_px,
             "eyes_open": None if self.eyes_open is None else np.asarray(self.eyes_open).tolist(),
             "distance": self.distance, "network": self.network, "blink": self.blink, "samples": pack(self.samples), "clicks": pack(self.clicks),
+            "memory": pack(self.memory),
         }
         path = path or default_path()
         tmp = path.with_suffix(".tmp")
@@ -172,6 +179,7 @@ class ScreenModel:
             m.blink = data.get("blink")
             m.eyes_open = None if data["eyes_open"] is None else np.array(data["eyes_open"])
             m.samples, m.clicks = unpack(data["samples"]), unpack(data["clicks"])
+            m.memory = unpack(data.get("memory", []))
             return m
         except (OSError, ValueError, KeyError, TypeError):
             return None
@@ -179,6 +187,41 @@ class ScreenModel:
 
 def default_path():
     return data_dir() / "calibration.json"
+
+
+def recall(screen_px, network, path=None):
+    """Dots of earlier calibrations with this screen and gaze network. One calibration sees one way of
+    sitting; together they show how the head, the camera and the eyes of this user play together."""
+    path = path or data_dir() / "history.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if data["network"] != network or data["px"] != [float(v) for v in screen_px]:
+            return []
+        return [(np.array(d), np.array(o), np.array(t)) for s in data["sessions"] for d, o, t in s["samples"]]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
+def remember(model, network, path=None):
+    """Keep a good calibration for the ones to come."""
+    path = path or data_dir() / "history.json"
+    if model.error_px is None or model.error_px > WORTH * model.px[0] / 1920:
+        return False
+    sessions, px = [], [float(v) for v in model.px]
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if data["network"] == network and data["px"] == px:
+            sessions = data["sessions"]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    kept = [s for s in sessions if s.get("keep")]           # recordings made on purpose are never pushed out
+    new = {"created": time.strftime("%Y-%m-%dT%H:%M:%S"), "error_px": model.error_px,
+           "samples": [[r[0].tolist(), r[1].tolist(), r[2].tolist()] for r in model.samples]}
+    sessions = kept + ([s for s in sessions if not s.get("keep")] + [new])[-SESSIONS:]
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"network": network, "px": px, "sessions": sessions}), encoding="utf-8")
+    tmp.replace(path)
+    return True
 
 
 def condense(rows):

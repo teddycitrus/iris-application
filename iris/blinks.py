@@ -1,6 +1,6 @@
 """Turns lid movement into blinks, winks and long closures.
 
-A natural blink is over in a tenth of a second. The camera sees it in two or three frames, often
+A natural blink is over in a tenth of a second, and between two quick ones the eye hardly opens. The camera sees it in two or three frames, often
 without one in which the eye is shut. So blinks are told by the quick dip and rise of both lids,
 and only winks and long closures by how far shut an eye is.
 """
@@ -17,10 +17,12 @@ AFTER = 0.10        # seconds the gaze needs to recover once the lids are back u
 GAP = 0.35          # longest pause between the blinks of one gesture
 SHORT = 0.50        # a dip up to this long is a blink
 FALL = 0.30         # drop from the recent opening, as a share of the usual one, that starts a dip
-RISE = 0.45         # share of the drop that has to come back before the dip is over
+OPEN = 0.60         # share of the drop that has to come back before the dip is over
 DEPTH = 0.40        # least drop of a blink, average of both eyes
 EACH = 0.25         # and of either eye alone
 RECENT = 0.25       # seconds of opening a drop is measured from
+BOUNCE = 0.09       # rise and new fall inside a dip that make it two blinks: quick ones hardly open the eye between
+WITHIN = 0.75       # a dip with several blinks may last this long
 
 
 class Lids:
@@ -43,9 +45,14 @@ class Lids:
         self._hold = -1.0
         self.dip = False            # both lids are on their way down or up again
         self.blinked = 0.0          # how deep the blink was that ended on this frame, or 0
+        self.times = 0              # and how many blinks there were in that dip
         self._levels = deque()      # (time, right, left) of the last moments
+        self._wide = deque(maxlen=self.MEMORY)      # openings outside of dips: what a drop is measured in
+        self._noted = -1.0
         self._top = self._low = None
         self._dipped = 0.0
+        self._turn = self._parts = 0        # last turning point inside the dip, and minima so far
+        self._falling = True
 
     def update(self, openness, t):
         openness = np.asarray(openness, float)
@@ -55,7 +62,7 @@ class Lids:
             ref = np.maximum(ref, 0.75 * self.usual)
         self.ratio = openness / np.maximum(ref, 1e-6)
         self.closed = np.where(self.closed, self.ratio < REOPEN, self.ratio < CLOSE)
-        self._follow(openness, np.maximum(ref, 1e-6), t)
+        self._follow(openness, t)
 
         # Is the gaze estimate usable on this frame?
         level = openness.mean() / max(np.median(seen[-10:].mean(1)), 1e-6)
@@ -78,11 +85,19 @@ class Lids:
     def steady(self, t):
         return t >= self._hold
 
-    def _follow(self, openness, usual, t):
+    def _follow(self, openness, t):
         """Watch for a dip of both lids, relative to where they were just before."""
-        self.blinked = 0.0
+        self.blinked, self.times = 0.0, 0
         if not self.dip:
-            self._unit = usual      # held during a dip: what counts as open may be learned anew meanwhile
+            # Its own reference: the one above starts over when the lids seem to have settled lower,
+            # which happens between two quick blinks.
+            if not self._wide or t - self._noted >= self.EVERY:
+                self._wide.append(openness)
+                self._noted = t
+            self._unit = np.sort(self._wide, 0)[int(0.7 * len(self._wide))]
+            if self.usual is not None:
+                self._unit = np.maximum(self._unit, 0.75 * self.usual)
+            self._unit = np.maximum(self._unit, 1e-6)
         level = np.minimum(openness / self._unit, 1.1)
         if not self.dip:
             while self._levels and t - self._levels[0][0] > RECENT:
@@ -91,14 +106,24 @@ class Lids:
                 top = np.max([v for _, v in self._levels], 0)
                 if (top - level).mean() > FALL:
                     self.dip, self._top, self._low, self._dipped = True, top, level.copy(), t
+                    self._falling, self._turn, self._parts = True, level.mean(), 1
             self._levels.append((t, level.copy()))
             return
         self._low = np.minimum(self._low, level)
-        drop = self._top - self._low
-        if (level - self._low).mean() >= RISE * drop.mean():
-            if drop.mean() >= self.depth and drop.min() >= EACH * self.depth / DEPTH and t - self._dipped <= SHORT:
-                self.blinked = float(drop.mean())
-        elif t - self._dipped <= SHORT:
+        now = level.mean()
+        if self._falling:
+            self._turn = min(self._turn, now)
+            if now > self._turn + BOUNCE:
+                self._falling, self._turn = False, now
+        else:
+            self._turn = max(self._turn, now)
+            if now < self._turn - BOUNCE:
+                self._falling, self._turn, self._parts = True, now, self._parts + 1
+        drop, short = self._top - self._low, SHORT if self._parts == 1 else WITHIN
+        if (level - self._low).mean() >= OPEN * drop.mean():
+            if drop.mean() >= self.depth and drop.min() >= EACH * self.depth / DEPTH and t - self._dipped <= short:
+                self.blinked, self.times = float(drop.mean()), self._parts
+        elif t - self._dipped <= short:
             return
         self.dip = False            # up again, or down for so long that the user is looking down
         self._levels.clear()
@@ -116,17 +141,17 @@ class Practice:
         self._run = []          # (start, end, depth) of blinks that belong together
         self._start = None
 
-    def update(self, dip, blinked, t):
+    def update(self, dip, blinked, t, times=1):
         if dip and self._start is None:
             self._start = t
         if blinked:
-            self._run.append((self._start or t, t, blinked))
+            self._run += [(self._start or t, t, blinked)] * times
         if not dip:
             self._start = None
             if self._run and t - self._run[-1][1] > self.APART:
                 if len(self._run) == 2:
                     (_, end, a), (start, _, b) = self._run
-                    self.pairs.append((min(a, b), start - end))
+                    self.pairs.append((min(a, b), max(0.0, start - end)))
                 self._run = []
         return len(self.pairs)
 
@@ -136,7 +161,7 @@ class Practice:
             return None
         depth, pause = np.array(self.pairs).T
         return {"depth": float(np.clip(0.75 * np.percentile(depth, 20), 0.30, 0.55)),
-                "gap": float(np.clip(1.3 * np.percentile(pause, 80) + 0.05, 0.25, 0.50))}
+                "gap": float(np.clip(1.3 * np.percentile(pause, 80) + 0.05, 0.30, 0.50))}
 
 
 class Gestures:
@@ -173,11 +198,11 @@ class Gestures:
         """Eye held in a wink (0 right, 1 left), or None."""
         return self._solo[0] if self._solo and self._solo[2] else None
 
-    def update(self, closed, t, dip=False, blinked=0.0):
-        """`closed`: per eye; `dip`, `blinked`: from Lids."""
+    def update(self, closed, t, dip=False, blinked=0.0, times=1):
+        """`closed`: per eye; `dip`, `blinked`, `times`: from Lids."""
         out = []
         if blinked and self.wink is None:
-            self._count += 1
+            self._count += times
             self._ended = t
         if closed.all():
             if self.wink is not None:       # the open eye blinks during a held wink

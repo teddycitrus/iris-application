@@ -11,7 +11,7 @@ import numpy as np
 from . import desktop, settings
 from .blinks import DEPTH, GAP, Gestures
 from .calibrate import CalibrationWindow
-from .calibration import ScreenModel, condense
+from .calibration import ScreenModel, condense, recall, remember
 from .camera import Camera
 from .elements import Finder
 from .nudge import Nudge
@@ -103,7 +103,7 @@ class Controller:
             return
         self._lost = None
         self._long_closure(sample, t)
-        events = self.gestures.update(sample.closed, t, sample.dip, sample.blinked)
+        events = self.gestures.update(sample.closed, t, sample.dip, sample.blinked, sample.times)
         if self.paused:
             self.drop()
             self.pointer.rest()
@@ -276,11 +276,14 @@ class Controller:
 
 
 def calibrate(tracker, px, cm, model=None):
-    result = CalibrationWindow(tracker, px, cm, log).run(refresh=model)
+    network = tracker.gaze.name
+    result = CalibrationWindow(tracker, px, cm, log, recall(px, network)).run(refresh=model)
     gc.collect()        # Tcl aborts the process if its window is collected on another thread
     if result is not None:
-        result.network = tracker.gaze.name
+        result.network = network
         result.save()
+        if model is None:
+            remember(result, network)
     return result
 
 

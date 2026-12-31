@@ -85,7 +85,7 @@ class Rig:
         for _ in range(round(seconds * 30)):
             closed = np.array(closed)
             x = self.lids.update(np.where(closed, 0.1, 0.9), self.t)
-            s = Sample(self.t, look_at(cm, o), o, np.ones(2), x.closed.copy(), x.steady(self.t), x.dip, x.blinked) if face else None
+            s = Sample(self.t, look_at(cm, o), o, np.ones(2), x.closed.copy(), x.steady(self.t), x.dip, x.blinked, x.times) if face else None
             self.control.update(s, self.t)
             self.t += 1 / 30
         return self

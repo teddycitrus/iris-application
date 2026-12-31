@@ -73,6 +73,7 @@ Iris turns an ordinary webcam into an eye mouse for Windows. The cursor goes whe
 * **Per-user calibration**: about a minute of following dots fits a model of your eyes, camera and screen, then tests itself on dots it has not seen
 * **Steady cursor**: a fixation filter holds still while you look at something and jumps when you look away, instead of trailing behind
 * **Picks buttons for you**: the buttons near your gaze are outlined and take turns being selected, so small ones side by side can be clicked without pixel precision
+* **Remembers how you sit**: the last six good calibrations count in every new one, so a single minute in one seat is enough for the others
 * **Keeps learning**: every click with the real mouse, and every button you pick, corrects the calibration for how you sit now
 * **Light**: 30 frames per second on about a third of one CPU core on a laptop with an NPU
 
@@ -133,7 +134,7 @@ What happens to every frame, in order:
 3. Head pose comes from 16 points on the eye corners and nose. It says where the eyes are and how the head is turned, and never moves the cursor by itself.
 4. The eyes are cut out as seen from straight ahead at 60 cm: 160x96 around each eye, and a 256x64 strip with both. The first network reads one eye at a time and says how much to trust it, so an eye hidden by a turned head counts less. The strip network adds 40%. Without an NPU or GPU only the first one runs.
 5. The gaze ray is intersected with the screen plane, using the twelve numbers calibration found for you.
-6. A blink is a quick dip and rise of both lids, measured against where they were a moment before, so it counts even when no frame shows the eye shut. How deep and how close together is learned from you. Clicks need the eyes to have rested for 0.4 s first, or an item to have been outlined for 0.3 s, because people blink while they look around.
+6. A blink is a quick dip and rise of both lids, measured against where they were a moment before, so it counts even when no frame shows the eye shut. A small bounce on the way makes it two, because between quick blinks the eye hardly opens. How deep and how close together is learned from you. Clicks need the eyes to have rested for 0.4 s first, or an item to have been outlined for 0.3 s, because people blink while they look around.
 7. The fixation filter averages the current resting point (up to 75 samples). It restarts when recent samples disagree with older ones by more than chance, measured in units of your own noise, and at least two samples must agree. After 2 s on one point it no longer creeps downwards, because lids droop while staring.
 8. When the eyes have rested for 0.35 s, a second thread asks Windows what can be clicked around that point. Title bars that programs draw themselves are measured pixel by pixel with hit tests. One item is selected at once. Several take turns for 1.25 s each, starting with the nearest, for three rounds. Looking away ends it.
 9. The pointer thread glides the real cursor there at 120 Hz and sleeps while it rests.
@@ -172,12 +173,13 @@ flowchart LR
     check -->|"poor"| dots
     clicks(["Mouse clicks and<br/>picked buttons"]) -.-> final
     refresh(["5 refresh dots"]) -.-> final
+    past[("history.json<br/><sub>last 6 good calibrations</sub>")] -.-> fit
 ```
 
 Limits and guarantees:
 
 * All processing is local and Iris never uses the network.
-* No image is ever stored. `calibration.json` in `%LOCALAPPDATA%\iris` holds gaze rays, eye positions and screen points.
+* No image is ever stored. `calibration.json` and `history.json` in `%LOCALAPPDATA%\iris` hold gaze rays, eye positions and screen points.
 * A picked button is looked up again right before the click. If something else is in its place, nothing is clicked.
 * A blink within 0.3 s after the selection moved on counts for the item before.
 * The button search reads positions and names of controls near the gaze, gives up after 0.45 s, and stores nothing.
@@ -308,10 +310,10 @@ What is left is mostly drift: people shift in their seats after calibrating. Lea
 | | false clicks per hour | wait after the last blink |
 |---|---|---|
 | Iris 2.0 | 127 | 1.25 s |
-| double blink | 32 | 0.35 s |
+| double blink | 35 | 0.35 s |
 | `--click long` | 0 (none in 62 minutes) | none |
 
-Natural double blinks recognised: 91% at 30 frames per second and 84% at 20, worst person 80% and 50%. The version before took 44%, and none from the worst person. These are real single blinks of the same people, repeated 0.24 to 0.45 s later, with the usual settings and not ones learned from the person.
+Natural double blinks recognised: 15 of 16 that one user made on cue, at 21 frames per second (the detector was tuned on them). For the 16 people, 94% at 30 frames per second and 91% at 20, worst person 82% and 75%; those are their real single blinks, repeated 0.24 to 0.45 s later. Iris 3.0 took 44%, and none from the worst person.
 
 **Cost.** Intel Core Ultra 7 258V on battery, 1280x720, face in view, without the button search. The webcam driver adds 5 to 8% of a core.
 
