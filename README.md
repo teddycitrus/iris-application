@@ -135,7 +135,7 @@ What happens to every frame, in order:
 4. The eyes are cut out as seen from straight ahead at 60 cm: 160x96 around each eye, and a 256x64 strip with both. The first network reads one eye at a time and says how much to trust it, so an eye hidden by a turned head counts less. The strip network adds 40%. Without an NPU or GPU only the first one runs.
 5. The gaze ray is intersected with the screen plane, using the twelve numbers calibration found for you.
 6. The fixation filter averages the current resting point (up to 75 samples). It restarts when recent samples disagree with older ones by more than chance, measured in units of your own noise, and at least two samples must agree. After 2 s on one point it no longer creeps downwards, because lids droop while staring.
-7. When the eyes have rested for 0.35 s, a second thread asks Windows what can be clicked around that point. One item is selected at once. Several take turns for 1.25 s each, starting with the nearest, for three rounds. Looking away ends it.
+7. When the eyes have rested for 0.35 s, a second thread asks Windows what can be clicked around that point. Title bars that programs draw themselves are measured pixel by pixel with hit tests. One item is selected at once. Several take turns for 1.25 s each, starting with the nearest, for three rounds. Looking away ends it.
 8. The pointer thread glides the real cursor there at 120 Hz and sleeps while it rests.
 
 ```mermaid

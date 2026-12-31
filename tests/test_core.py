@@ -393,6 +393,13 @@ def test_the_search_starts_at_the_gaze_and_stays_on_the_screen():
     assert tuple(s[0]) == (10, 600) and (s >= 0).all() and np.linalg.norm(s - [10, 600], axis=1).max() <= 100
 
 
+def test_title_bar_buttons_are_measured_by_what_lies_under_each_pixel():
+    from iris.elements import grow
+    hit = lambda x, y: 20 if 1748 <= x < 1794 and 77 <= y < 117 else 9 if 1702 <= x < 1748 and 77 <= y < 117 else 0
+    for x, y in ((1771, 107), (1750, 78), (1792, 115)):
+        assert np.abs(np.subtract(grow(hit, x, y), (1748, 77, 1794, 117))).max() <= 2
+
+
 def test_settings_are_checked_and_written_once(tmp_path):
     from iris import settings
     path, said = tmp_path / "settings.json", []

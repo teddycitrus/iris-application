@@ -1,13 +1,16 @@
 """Finds what can be clicked near a point, through the interface Windows offers to screen readers."""
 
+import ctypes
 import os
 import queue
 import sys
 import threading
 import time
+from ctypes import wintypes
 
 import numpy as np
 
+from .desktop import user32
 from .picker import Item
 
 SPACING = 22            # px between the points that are tested
@@ -20,6 +23,45 @@ PARENTS = 3             # levels searched upwards: the text of a button sits ins
 CLICKABLE = {50000, 50002, 50003, 50004, 50005, 50007, 50011, 50013, 50015, 50016, 50019, 50024, 50031}
 EDIT = 50004
 RECT, PROCESS, KIND, NAME, ENABLED, OFFSCREEN, INVOKE = 30001, 30002, 30003, 30005, 30010, 30022, 30031
+
+# Some programs draw their own title bar and tell screen readers nothing about its buttons.
+# Every window answers what lies under a pixel, though, because Windows itself needs to know.
+CAPTION = {8: "Minimize", 9: "Maximize", 20: "Close"}
+HIT_TEST, SKIP_HUNG, WIDEST = 0x0084, 0x0002, 120
+
+user32.WindowFromPoint.argtypes, user32.WindowFromPoint.restype = (wintypes.POINT,), wintypes.HWND
+user32.GetWindowRect.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.RECT))
+user32.SendMessageTimeoutW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM, wintypes.UINT,
+                                       wintypes.UINT, ctypes.POINTER(ctypes.c_size_t))
+
+
+def grow(hit, x, y, step=2):
+    """The rect around (x, y) in which `hit` keeps giving the same answer."""
+    code, reach = hit(x, y), []
+    for dx, dy in ((-1, 0), (0, -1), (1, 0), (0, 1)):
+        n = 0
+        while n < WIDEST and hit(x + dx * (n + step), y + dy * (n + step)) == code:
+            n += step
+        reach.append(n)
+    return x - reach[0], y - reach[1], x + reach[2] + 1, y + reach[3] + 1
+
+
+def caption(spot):
+    """Rect and name of the title bar button at a point, or (None, None)."""
+    x, y = int(spot[0]), int(spot[1])
+    window, edge = user32.WindowFromPoint(wintypes.POINT(x, y)), wintypes.RECT()
+    user32.GetWindowRect(window, ctypes.byref(edge))
+
+    def hit(x, y):
+        if not (edge.left <= x < edge.right and edge.top <= y < edge.bottom):
+            return 0                    # some windows answer for places they do not cover
+        answer = ctypes.c_size_t()
+        place = (y & 0xFFFF) << 16 | x & 0xFFFF
+        user32.SendMessageTimeoutW(window, HIT_TEST, 0, place, SKIP_HUNG, 50, ctypes.byref(answer))
+        return answer.value
+
+    code = hit(x, y) if window else 0
+    return (grow(hit, x, y), CAPTION[code]) if code in CAPTION else (None, None)
 
 
 def spiral(point, radius, screen):
@@ -129,18 +171,26 @@ class Finder:
         return None, None
 
     def _search(self, point, radius):
-        found, end = {}, time.perf_counter() + BUDGET
+        found, dull, end = {}, set(), time.perf_counter() + BUDGET
         for spot in spiral(point, radius, self.screen):
             if time.perf_counter() > end:
                 break
             if any(r[0] <= spot[0] < r[2] and r[1] <= spot[1] < r[3] for r in found):
                 continue
             try:
-                e, rect = self._climb(self._at(spot))
+                e = self._at(spot)
+                r = e.CachedBoundingRectangle
+                area = e.CachedControlType, r.left, r.top, r.right, r.bottom
+                # The same empty area again: its parents are known to be no use.
+                e, rect = (None, None) if area in dull else self._climb(e)
             except self._error:         # the window closed or does not answer
                 continue
+            name = rect and (e.CachedName or "")
+            if not rect:
+                dull.add(area)
+                rect, name = caption(spot)
             if rect:
-                found[rect] = Item(rect, e.CachedName or "")
+                found[rect] = Item(rect, name)
         return list(found.values())
 
     def _same(self, item):
@@ -148,4 +198,5 @@ class Finder:
             _, rect = self._climb(self._at(item.target))
         except self._error:
             return False
+        rect = rect or caption(item.target)[0]
         return rect is not None and max(abs(a - b) for a, b in zip(rect, item.rect)) <= 6
