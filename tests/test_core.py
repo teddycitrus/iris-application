@@ -676,6 +676,83 @@ def test_the_panel_maps_the_gaze_and_says_when_nobody_is_there():
     assert p._box() is None
 
 
+def test_the_panel_shows_the_error_during_the_sample_tasks():
+    from iris.demo import Score
+    from iris.panel import LARGE, Panel
+    score = Score()
+    p = Panel((1920, 1200), score)
+    score.aim((500, 500), "look", 0.0)
+    for i in range(90):
+        score.update((500, 560), (580, 500), i / 30)
+    score.aim((900, 500), "look", 3.0)
+    score.update(None, (900, 560), 3.1)
+    out = p.picture((900, 560), None)
+    left, top, right, bottom = p.corner                     # what the tasks keep free is what the panel covers
+    assert out.shape[:2] == (bottom - top, right - left)
+    said = {w[0]: w[3] for w in p.words}
+    assert said["60 px"] == LARGE and "Average 80 px" in said
+    score.aim(None, "rest", 4.0)
+    score.update(None, (900, 560), 4.1)
+    p.picture((900, 560), None)
+    assert not [w for w in p.words if w[3] == LARGE]
+
+
+def test_text_is_drawn_onto_the_picture():
+    from iris.panel import write
+    plain = np.zeros((40, 120, 3), np.uint8)
+    out = write(plain, [("62 px", 5, 5, 20, (255, 255, 255), 0)])
+    assert out.shape == (40, 120, 4) and out[5:30, 5:60, :3].max() > 200 and out[:, 80:, :3].max() == 0
+
+
+# Sample tasks
+
+def test_the_score_counts_rectangles_once_the_eyes_have_arrived():
+    from iris.demo import SETTLED, Score
+    s = Score()
+    s.update((0, 0), (0, 0), 0.0)
+    assert np.isnan(s.trail[-1][1]) and s.average is None       # nothing to look at yet
+    assert s.aim((100, 100), "look", 1.0) is None
+    s.update((900, 100), (900, 100), 1.0 + SETTLED / 2)         # still on the way
+    s.update((100, 150), (130, 100), 1.1 + SETTLED)
+    s.update(None, (150, 100), 1.2 + SETTLED)                   # a blink
+    assert s.aim((700, 100), "press", 4.0) == ("look", (100.0, 100.0), 40.0, 50.0)
+    s.update((700, 400), (700, 100), 6.0)
+    assert s.aim(None, "rest", 7.0)[2] == 0.0 and s.average == 40.0     # a picked button is no measurement
+    s.update(None, (0, 0), 60.0)
+    assert len(s.trail) == 1 and not s.turns
+
+
+@pytest.mark.parametrize("px", [(1920, 1200), (1366, 768), (2560, 1440), (3840, 2160)])
+def test_sample_tasks_stay_on_the_screen_and_clear_of_the_panel(px):
+    from iris.demo import PRESS, SPOTS, Score, places, route, tiles
+    from iris.panel import Panel
+    corner = Panel(px, Score()).corner
+    rects = route(tiles(px, corner), px)
+    assert len(set(rects)) == len(SPOTS)
+    buttons = [r for group in places(px) for r in group]
+    for a in rects + buttons:
+        assert 0 <= a[0] < a[2] <= px[0] and 0 <= a[1] < a[3] <= px[1]
+        assert a[2] <= corner[0] or a[0] >= corner[2] or a[3] <= corner[1] or a[1] >= corner[3]
+    for i, a in enumerate(buttons):
+        assert not any(a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3] for b in buttons[i + 1:])
+    assert all(places(px)[g][k] for g, k in PRESS)
+
+
+def test_the_tasks_tell_iris_what_to_look_at_and_end_with_it():
+    import sys
+    from iris.demo import Demo, Score
+    said, score = [], Score()
+    child = "import sys; print('{\"say\": \"begin\"}'); print('{\"say\": \"look\", \"at\": [300, 200]}', flush=True); sys.stdin.read()"
+    demo = Demo((0, 0, 1, 1), score, said.append, [sys.executable, "-c", child])
+    begun, end = False, time.perf_counter() + 10
+    while score.target is None and time.perf_counter() < end:
+        begun |= demo.update(None, (300, 260), time.perf_counter())
+        time.sleep(0.01)
+    assert begun and tuple(score.target) == (300, 200) and score.trail[-1][1] == 60 and demo.running
+    demo.stop()
+    assert not demo.running and not said
+
+
 # Images
 
 def test_nv12_crop_matches_bgr():

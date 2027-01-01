@@ -13,6 +13,7 @@ from .blinks import DEPTH, GAP, Gestures
 from .calibrate import CalibrationWindow
 from .calibration import ScreenModel, condense, recall, remember
 from .camera import Camera
+from .demo import Demo, Score
 from .elements import Finder
 from .nudge import Nudge
 from .outline import Outline
@@ -333,7 +334,9 @@ def loop(tracker, model, px, cm, args):
     control = Controller(model, pointer, actions=settings.bindings(chosen, log), nudge=args.nudge,
                          picker=picker, finder=finder, outline=outline)
     know_lids(tracker, control, model)
-    panel = Panel(px).start() if args.show else None
+    score = Score() if args.demo else None
+    panel = Panel(px, score).start() if args.show or args.demo else None
+    demo = Demo(panel.corner, score, log) if args.demo else None
     quit_now = []
     keys = desktop.Hotkeys({
         PAUSE: control.request_pause,
@@ -348,10 +351,12 @@ def loop(tracker, model, px, cm, args):
     cpu = time.process_time()
     tracker.frames, tracker.busy = 0, 0.0
     try:
-        while not quit_now:
+        while not quit_now and (demo is None or demo.running):
             sample = tracker.read()
             now = time.perf_counter()
             control.update(sample, sample.t if sample else now)
+            if demo and demo.update(control.gaze, desktop.cursor(), now):
+                panel.clear()
             if panel:
                 panel.update(control.gaze, desktop.cursor(), tracker.gaze if sample else None, now,
                              bool(sample and sample.blinked), tracker.frame)
@@ -381,6 +386,8 @@ def loop(tracker, model, px, cm, args):
         pass
     finally:
         control.drop()
+        if demo:
+            demo.stop()
         keys.stop()
         pointer.stop()
         if panel:
@@ -402,6 +409,7 @@ def main(argv=None):
     p.add_argument("--nudge", action="store_true", help="fine-tune the resting cursor by turning the head")
     p.add_argument("--no-pick", action="store_true", help="do not outline and step through nearby buttons")
     p.add_argument("--show", action="store_true", help="show the eye pictures and a map of the gaze in a corner")
+    p.add_argument("--demo", action="store_true", help="run sample tasks with a graph of the error, then quit")
     p.add_argument("--verbose", action="store_true", help="print frame rate and CPU load every 5 s")
     args = p.parse_args(argv)
     if sys.stdout is None:      # started without a console

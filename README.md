@@ -52,6 +52,7 @@
         <li><a href="#settings">Settings</a></li>
         <li><a href="#calibration">Calibration</a></li>
         <li><a href="#getting-the-best-accuracy">Getting the Best Accuracy</a></li>
+        <li><a href="#sample-tasks">Sample Tasks</a></li>
         <li><a href="#run-at-login">Run at Login</a></li>
       </ul>
     </li>
@@ -112,6 +113,7 @@ flowchart LR
     end
     finder["Button search thread<br/><sub>elements.py</sub>"]
     pointer["Pointer thread<br/><sub>120 Hz glide</sub>"]
+    tasks["Sample tasks<br/><sub>demo.py, own process</sub>"]
     store[("calibration.json")]
     choices[("settings.json")]
     win(["Windows<br/><sub>cursor, clicks, keys</sub>"])
@@ -126,6 +128,7 @@ flowchart LR
     store <-->|"fit, clicks"| model
     choices -->|"what each blink does"| gestures
     win -.->|"real mouse clicks"| model
+    tasks -.->|"where to look"| control
 ```
 
 What happens to every frame, in order:
@@ -187,6 +190,7 @@ Limits and guarantees:
 * The button search reads positions and names of controls near the gaze and stores nothing. Most programs are asked what lies at points around the gaze, for up to 0.45 s. Chrome, Edge and programs built on them are asked for the list of everything clickable they show, which took 65 to 235 ms on a busy page.
 * The cursor freezes during blinks, while no face is visible, and when you look more than 20% of the screen size past its edge.
 * Moving the real mouse takes over at once; gaze waits 1.5 s before it moves the cursor again.
+* The sample tasks run in a process of their own, so their buttons are found and clicked like those of any program. It closes when Iris stops, also after a crash.
 * While paused, gaze and blinks do nothing. A drag is let go first, also on exit.
 * At most the last 40 such clicks are kept for learning, and one more than 350 px from the estimated gaze is ignored.
 
@@ -230,6 +234,7 @@ The first run opens the calibration. After that Iris starts straight away with t
 | `--nudge` | fine-tune the resting cursor by turning the head: 20 px per degree past the first 1.5. Blink clicks on such spots then teach the calibration too |
 | `--no-pick` | do not outline and step through nearby buttons |
 | `--show` | show the camera picture, the eye pictures, a heat map and the trace of the gaze in the bottom left corner; none of it is stored |
+| `--demo` | run the [sample tasks](#sample-tasks), then quit |
 | `--camera N` | use another camera |
 | `--verbose` | print frame rate and CPU load every 5 s |
 
@@ -270,6 +275,14 @@ Refresh whenever the cursor has drifted, for example after changing how you sit.
 * Light your face from the front. When it is dark, or bright behind you, the camera slows down and the picture gets noisy: one user went from 85 to 181 px at 20 frames per second. `--show` displays the rate, in orange below 24.
 * Sit in front of the camera, 40 to 70 cm away.
 * Avoid reflections on glasses.
+
+### Sample Tasks
+
+```sh
+.venv\Scripts\python main.py --calibrate --demo
+```
+
+Ten rectangles light up one after the other to be looked at, 2.5 s each, then six buttons to be double blinked on. They begin when you double blink on Start or press Space, which leaves time to start a screen recorder. Esc quits at any point. The bottom left corner shows both eyes as the networks get them, the heat map and trace of the gaze, and the error: the distance from the cursor to the middle of what is lit, over the last 20 s. Every new target makes a peak while the eyes are on their way. The average covers the rectangles only, from 1 s after each lights up, because the button picker puts the cursor on the buttons. The log lists the error of every target, with and without smoothing.
 
 ### Run at Login
 
