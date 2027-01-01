@@ -221,6 +221,15 @@ def test_a_single_button_is_selected_at_once_and_the_click_teaches():
     assert np.linalg.norm(np.subtract(r.desk.at, (930, 520))) < 0.7 * before
 
 
+def test_a_button_at_the_edge_stays_selected_when_the_estimate_falls_off_the_screen():
+    r = Rig(buttons=[(900, 1160, 960, 1198)]).do((400, 700), 1).do((930, 1180), 0.8)
+    assert r.outline.shown
+    r.do((930, 1330), 1)
+    assert r.outline.shown and r.desk.at == (930, 1179)
+    r.blinks(2, at=(930, 1330))
+    assert len(r.made("click")) == 1
+
+
 def test_nothing_is_clicked_when_the_button_has_moved():
     r = Rig(buttons=CORNER).do((400, 700), 1).do((1800, 70), 0.8)
     r.control.finder.gone = True

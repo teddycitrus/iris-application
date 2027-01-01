@@ -18,6 +18,8 @@ BUDGET = 0.45           # seconds a search may take
 PATIENCE = 300          # ms before a program that does not answer is given up on
 LARGEST = 0.12          # share of the screen above which something is an area, not a control
 PARENTS = 3             # levels searched upwards: the text of a button sits inside the button
+NEAREST = 6             # found items whose middle is tested too
+SHARED = 0.5            # part of the smaller one that two rects must share to be the same place
 
 # UI Automation: control types that are made to be clicked, and property numbers
 CLICKABLE = {50000, 50002, 50003, 50004, 50005, 50007, 50011, 50013, 50015, 50016, 50019, 50024, 50031}
@@ -62,6 +64,13 @@ def caption(spot):
 
     code = hit(x, y) if window else 0
     return (grow(hit, x, y), CAPTION[code]) if code in CAPTION else (None, None)
+
+
+def same_place(a, b):
+    """Whether two rects are the same control: grown under the cursor, nested, or moved a little."""
+    wide, high = min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1])
+    small = min((r[2] - r[0]) * (r[3] - r[1]) for r in (a, b))
+    return wide > 0 and high > 0 and wide * high >= SHARED * small
 
 
 def spiral(point, radius, screen):
@@ -190,13 +199,26 @@ class Finder:
                 dull.add(area)
                 rect, name = caption(spot)
             if rect:
-                found[rect] = Item(rect, name)
+                found[rect] = Item(rect, name, spot)
+        for item in list(found.values())[:NEAREST]:         # the nearest were found first
+            if time.perf_counter() > end:
+                break
+            middle = np.add(item.rect[:2], item.rect[2:]) / 2
+            try:
+                item.hollow = not self._holds(middle, item.rect, exact=True)
+            except self._error:
+                pass
         return list(found.values())
+
+    def _holds(self, point, rect, exact=False):
+        """Whether a click at this point would land on the control with this rect."""
+        now = self._climb(self._at(point))[1] or caption(point)[0]
+        if now is None:
+            return False
+        return max(abs(a - b) for a, b in zip(now, rect)) <= 6 if exact else same_place(now, rect)
 
     def _same(self, item):
         try:
-            _, rect = self._climb(self._at(item.target))
+            return self._holds(item.target, item.rect)
         except self._error:
             return False
-        rect = rect or caption(item.target)[0]
-        return rect is not None and max(abs(a - b) for a, b in zip(rect, item.rect)) <= 6

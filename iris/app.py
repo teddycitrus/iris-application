@@ -138,7 +138,8 @@ class Controller:
             return
         if self.nudge and (self.filter.t is None or t - self.filter.t > self.filter.GAP):
             self.nudge.reset()
-        point = self.filter(xy, t)
+        # A miss past the edge is still a look at the edge, and the buttons there are not to be left for it.
+        point = np.clip(self.filter(xy, t), 0, self.model.px - 1)
         if self.filter.saccade or self.filter.age == 1:
             self._arrived = t
         if self.nudge:

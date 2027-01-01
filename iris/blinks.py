@@ -3,6 +3,9 @@
 A natural blink is over in a tenth of a second, and between two quick ones the eye hardly opens. The camera sees it in two or three frames, often
 without one in which the eye is shut. So blinks are told by the quick dip and rise of both lids,
 and only winks and long closures by how far shut an eye is.
+
+Looking at the bottom of the screen lowers the lids to about half, which leaves half as much to close.
+A dip is therefore measured against where the lids were just before, never against wide open.
 """
 
 from collections import deque
@@ -16,13 +19,18 @@ DROOP_MAX = 0.10    # seconds; a longer partial droop means the user is looking 
 AFTER = 0.10        # seconds the gaze needs to recover once the lids are back up
 GAP = 0.35          # longest pause between the blinks of one gesture
 SHORT = 0.50        # a dip up to this long is a blink
-FALL = 0.30         # drop from the recent opening, as a share of the usual one, that starts a dip
+FALL = 0.30         # drop that starts a dip, as a share of the opening just before
 OPEN = 0.60         # share of the drop that has to come back before the dip is over
-DEPTH = 0.40        # least drop of a blink, average of both eyes
+DEPTH = 0.50        # least drop of a blink, average of both eyes
 EACH = 0.25         # and of either eye alone
 RECENT = 0.25       # seconds of opening a drop is measured from
 BOUNCE = 0.09       # rise and new fall inside a dip that make it two blinks: quick ones hardly open the eye between
 WITHIN = 0.75       # a dip with several blinks may last this long
+LEAST = 0.45        # share of the usual opening below which drops are no longer scaled up: it would be noise
+REST = 0.14         # seconds of even lids inside a dip that mean looking down, not blinking
+EVEN = 0.07         # movement that still counts as even
+SHUT = 0.20         # shut for this long with a HINT of opening in the middle is two blinks: a slow camera
+HINT = 0.02         # shows hardly more than that of the moment between them
 
 
 class Lids:
@@ -104,13 +112,17 @@ class Lids:
                 self._levels.popleft()
             if self._levels:
                 top = np.max([v for _, v in self._levels], 0)
-                if (top - level).mean() > FALL:
-                    self.dip, self._top, self._low, self._dipped = True, top, level.copy(), t
-                    self._falling, self._turn, self._parts = True, level.mean(), 1
+                scale = np.maximum(top, LEAST)
+                if ((top - level) / scale).mean() > FALL:
+                    self.dip, self._top, self._low, self._dipped = True, top / scale, level / scale, t
+                    self._scale, self._path = scale, [(t, (level / scale).mean())]
+                    self._falling, self._turn, self._parts = True, self._path[0][1], 1
             self._levels.append((t, level.copy()))
             return
-        self._low = np.minimum(self._low, level)
-        now = level.mean()
+        part = level / self._scale
+        self._low = np.minimum(self._low, part)
+        now = part.mean()
+        self._path.append((t, now))
         if self._falling:
             self._turn = min(self._turn, now)
             if now > self._turn + BOUNCE:
@@ -119,15 +131,38 @@ class Lids:
             self._turn = max(self._turn, now)
             if now < self._turn - BOUNCE:
                 self._falling, self._turn, self._parts = True, now, self._parts + 1
+        if self._parts == 1 and self._rests(t):     # a blink may follow at once, measured from here
+            self._over(level, t)
+            return
         drop, short = self._top - self._low, SHORT if self._parts == 1 else WITHIN
-        if (level - self._low).mean() >= OPEN * drop.mean():
+        if (part - self._low).mean() >= OPEN * drop.mean():
+            if self._parts == 1 and self._double(drop.mean()):
+                self._parts, short = 2, WITHIN
             if drop.mean() >= self.depth and drop.min() >= EACH * self.depth / DEPTH and t - self._dipped <= short:
                 self.blinked, self.times = float(drop.mean()), self._parts
         elif t - self._dipped <= short:
             return
-        self.dip = False            # up again, or down for so long that the user is looking down
+        self._over(level, t)        # up again, or down for so long that the user is looking down
+
+    def _over(self, level, t):
+        self.dip = False
         self._levels.clear()
-        self._levels.append((t, level))
+        self._levels.append((t, level.copy()))
+
+    def _rests(self, t):
+        """The lids have come to rest lower than before, but not shut."""
+        last = [v for at, v in self._path if at >= t - REST]
+        return t - self._path[0][0] >= REST and len(last) >= 3 and max(last) - min(last) < EVEN \
+            and min(last) > 0.5 * self._top.mean()
+
+    def _double(self, drop):
+        """Shut long enough for two blinks, with a trace of the eye opening between them."""
+        at, v = np.array(self._path).T
+        shut = np.flatnonzero(v < v.min() + 0.35 * drop)
+        if len(shut) < 4 or at[shut[-1]] - at[shut[0]] < SHUT:
+            return False
+        v = v[shut[0]:shut[-1] + 1]
+        return max(min(v[i] - v[:i].min(), v[i] - v[i + 1:].min()) for i in range(1, len(v) - 1)) >= HINT
 
 
 class Practice:

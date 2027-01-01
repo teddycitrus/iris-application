@@ -33,6 +33,7 @@ COLLECT = 0.70          # shortest time samples are taken for
 SAMPLES = 12            # and the fewest samples accepted
 PATIENCE = 4.0          # seconds after which a dot without enough samples is skipped
 BLINKS, BLINK_TIME = 5, 20.0     # double blinks to practise, and seconds after which it goes on without
+BLINK_SPOTS = [(0.5, 0.5), (0.5, 0.97), (0.04, 0.05), (0.96, 0.92), (0.96, 0.05)]      # buttons live at the edges
 HEAD_TIME = 7.0
 FURTHER = 1.12          # each way of sitting is this many times further away than the one before
 MOVE_TIME = 20.0        # seconds after which it goes on even if the user did not move that far
@@ -370,9 +371,10 @@ class CalibrationWindow:
         while done < BLINKS and time.perf_counter() - t0 < BLINK_TIME and self.key not in ("space", "return"):
             while self.lids:
                 done = practice.update(*self.lids.popleft())
+            self.at = np.array(BLINK_SPOTS[done % len(BLINK_SPOTS)]) * self.px
             self.canvas.delete("all")
             self._dot(self.at, done / BLINKS)
-            self._text("Double blink the way you naturally would, a few times", self.px[1] * 0.62)
+            self._text("Look at the dot and double blink the way you naturally would", self.px[1] * 0.62)
             self._text(f"{done} of {BLINKS}", self.px[1] * 0.69, 30)
             self._text("Space  skip", self.px[1] * 0.77, 16, HINT)
             yield

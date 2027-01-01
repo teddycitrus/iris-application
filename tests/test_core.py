@@ -434,6 +434,32 @@ def test_double_blinks_count_when_the_eye_hardly_opens_in_between(fps):
         assert natural([start], lowest=0.15, wide=0.12, fps=fps) == ["blink-1"], start      # one slow blink stays one
 
 
+@pytest.mark.parametrize("fps", [20, 30])
+@pytest.mark.parametrize("lowered", [0.85, 0.7, 0.55])
+def test_double_blinks_count_wherever_the_eyes_look(fps, lowered):
+    """A glance at the edge lowers the lids; the blinks follow at once or after a while."""
+    for wait in (0.4, 0.6, 2.5):
+        x, g, out = Lids(), Gestures(), []
+        x.depth = 0.55                              # learned from deep blinks at the middle of the screen
+        for i in range(round((5 + wait) * fps)):
+            t = i / fps
+            level = 1 - (1 - lowered) * min(1, max(0, t - 2) / 0.1)
+            level -= (level - 0.12) * max(np.exp(-((t - 2 - wait - d) / 0.055) ** 2) for d in (0, 0.3))
+            x.update(np.array([0.8, 0.76]) * level, t)
+            out += g.update(x.closed, t, x.dip, x.blinked, x.times)
+        assert out == ["blink-2"], wait
+
+
+def test_a_slow_camera_hardly_sees_the_eye_open_between_two_blinks():
+    """As recorded from a user at 20 pictures a second; the second row is one slow blink."""
+    for dip, times in (([.97, .17, .15, .22, .15, .12, .26, .86, .93], 2), ([.97, .3, .12, .11, .11, .12, .3, .86, .93], 1)):
+        x, g, out = Lids(), Gestures(), []
+        for i, v in enumerate([1.0] * 40 + dip + [1.0] * 20):
+            x.update(np.array([0.85, 0.85]) * v, i / 20)
+            out += g.update(x.closed, i / 20, x.dip, x.blinked, x.times)
+        assert out == [f"blink-{times}"]
+
+
 def test_small_dips_and_looking_down_are_no_blinks():
     assert natural([1.5, 1.8], lowest=0.72) == []
     x, g, out = Lids(), Gestures(), []
@@ -573,6 +599,22 @@ def test_a_blink_just_after_a_step_means_the_item_before():
 def test_large_items_are_clicked_near_the_gaze_and_far_ones_ignored():
     p = picking((500, 300), [(0, 280, 1900, 330), (900, 100, 940, 140)])
     assert len(p.items) == 1 and tuple(p.current.target) == (500, 305) and not p.current.small
+
+
+def test_a_button_that_grew_or_holds_another_is_still_the_same():
+    from iris.elements import same_place
+    button = (100, 100, 200, 140)
+    assert same_place(button, (92, 92, 208, 148)) and same_place(button, (130, 105, 170, 135))      # hovered, nested
+    assert same_place(button, (100, 110, 200, 150))                                                 # moved a little
+    assert not same_place(button, (100, 145, 200, 185)) and not same_place(button, (100, 130, 200, 170))
+
+
+def test_a_link_whose_middle_is_not_its_own_is_clicked_where_it_was_seen():
+    from iris.picker import Item
+    wrapped = Item((100, 100, 500, 140), "read more", (480, 110))
+    assert tuple(wrapped.aim(np.array([300.0, 120.0]), 300).target) == (300, 120)
+    wrapped.hollow = True
+    assert tuple(wrapped.aim(np.array([300.0, 120.0]), 300).target) == (480, 110)
 
 
 def test_the_search_starts_at_the_gaze_and_stays_on_the_screen():

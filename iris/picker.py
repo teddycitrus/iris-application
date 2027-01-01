@@ -19,12 +19,13 @@ INSET = 12          # px kept from the edge of an item too large to aim at its m
 
 
 class Item:
-    """Something clickable: rect is (left, top, right, bottom) in pixels."""
+    """Something clickable: rect is (left, top, right, bottom) in pixels, seen a point known to be on it."""
 
-    __slots__ = ("rect", "name", "target", "distance")
+    __slots__ = ("rect", "name", "seen", "hollow", "target", "distance")
 
-    def __init__(self, rect, name=""):
-        self.rect, self.name, self.target, self.distance = tuple(rect), name, None, 0.0
+    def __init__(self, rect, name="", seen=None):
+        self.rect, self.name, self.seen, self.target, self.distance = tuple(rect), name, seen, None, 0.0
+        self.hollow = False         # its middle belongs to something else, as in a link that wraps to a new line
 
     def aim(self, point, radius):
         """Set where to click: the middle, or on large items the spot nearest to the gaze."""
@@ -32,6 +33,8 @@ class Item:
         self.distance = float(np.linalg.norm(point - np.clip(point, low, high)))
         inset = np.minimum(INSET, (high - low) / 2)
         self.target = np.where(high - low > 2 * radius, np.clip(point, low + inset, high - inset), (low + high) / 2)
+        if self.hollow and self.seen is not None:
+            self.target = np.array(self.seen, float)
         return self
 
     @property
