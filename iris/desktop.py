@@ -46,6 +46,21 @@ def be_dpi_aware():
         user32.SetProcessDPIAware()
 
 
+class _Throttling(ctypes.Structure):
+    _fields_ = [("version", wintypes.ULONG), ("control", wintypes.ULONG), ("state", wintypes.ULONG)]
+
+
+def full_speed():
+    """Opt out of the slowdown Windows gives programs without a window in front. Iris always is one, and
+    a program started that way while the laptop was idle ran 15 times slower. True if Windows agreed."""
+    kernel = ctypes.WinDLL("kernel32")
+    kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel.SetProcessInformation.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
+    speed, timers, which = 1, 4, 4          # what is controlled, and the number of this setting
+    want = _Throttling(1, speed | timers, 0)
+    return bool(kernel.SetProcessInformation(kernel.GetCurrentProcess(), which, ctypes.byref(want), ctypes.sizeof(want)))
+
+
 def screen_size():
     """Primary screen as ((width, height) px, (width, height) cm)."""
     px = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)

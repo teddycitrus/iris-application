@@ -609,12 +609,25 @@ def test_a_button_that_grew_or_holds_another_is_still_the_same():
     assert not same_place(button, (100, 145, 200, 185)) and not same_place(button, (100, 130, 200, 170))
 
 
-def test_a_link_whose_middle_is_not_its_own_is_clicked_where_it_was_seen():
+def test_a_link_whose_middle_is_not_its_own_is_clicked_where_it_is():
     from iris.picker import Item
-    wrapped = Item((100, 100, 500, 140), "read more", (480, 110))
-    assert tuple(wrapped.aim(np.array([300.0, 120.0]), 300).target) == (300, 120)
-    wrapped.hollow = True
-    assert tuple(wrapped.aim(np.array([300.0, 120.0]), 300).target) == (480, 110)
+    gaze = np.array([300.0, 120.0])
+    assert tuple(Item((100, 100, 500, 140), "read more").aim(gaze, 300).target) == (300, 120)
+    assert tuple(Item((100, 100, 500, 140), "read more", (480, 110)).aim(gaze, 300).target) == (480, 110)
+
+
+def test_bars_that_only_hold_buttons_are_left_out():
+    from iris.elements import without_areas
+    from iris.picker import Item
+    bar, code, issues = Item((100, 200, 1700, 350)), Item((125, 297, 235, 345), "Code"), Item((246, 297, 428, 345), "Issues")
+    card, play, doubled = Item((400, 640, 790, 880), "Card"), Item((560, 740, 620, 780), "Play"), Item((125, 297, 235, 357))
+    assert without_areas([bar, code, issues, card, play, doubled]) == [code, issues, card, play, doubled]
+
+
+def test_distance_to_a_button():
+    from iris.elements import gap
+    assert gap((100, 100, 200, 140), np.array([150.0, 120.0])) == 0
+    assert gap((100, 100, 200, 140), np.array([230.0, 180.0])) == 50
 
 
 def test_the_search_starts_at_the_gaze_and_stays_on_the_screen():

@@ -182,9 +182,9 @@ Limits and guarantees:
 
 * All processing is local and Iris never uses the network.
 * No image is ever stored. `calibration.json` and `history.json` in `%LOCALAPPDATA%\iris` hold gaze rays, eye positions and screen points.
-* A picked button is looked up again right before the click. If something else is in its place, nothing is clicked. One that grew under the cursor or moved by less than half its size still counts.
+* A picked button is asked where it is right before the click. If it no longer covers the spot, or another window does, nothing is clicked.
 * A blink within 0.3 s after the selection moved on counts for the item before.
-* The button search reads positions and names of controls near the gaze, gives up after 0.45 s, and stores nothing.
+* The button search reads positions and names of controls near the gaze and stores nothing. Most programs are asked what lies at points around the gaze, for up to 0.45 s. Chrome, Edge and programs built on them are asked for the list of everything clickable they show, which took 65 to 235 ms on a busy page.
 * The cursor freezes during blinks, while no face is visible, and when you look more than 20% of the screen size past its edge.
 * Moving the real mouse takes over at once; gaze waits 1.5 s before it moves the cursor again.
 * While paused, gaze and blinks do nothing. A drag is let go first, also on exit.

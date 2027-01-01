@@ -290,6 +290,7 @@ def calibrate(tracker, px, cm, model=None):
 
 def run(args):
     desktop.be_dpi_aware()
+    desktop.full_speed()
     px, cm = desktop.screen_size()
     log(f"Screen {px[0]}x{px[1]} px, {cm[0]:.0f}x{cm[1]:.0f} cm")
     tracker = Tracker(Camera(args.camera))

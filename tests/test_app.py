@@ -332,6 +332,11 @@ def test_a_click_right_after_a_look_goes_to_the_target_not_to_the_way_there():
     p.stop()
 
 
+def test_windows_lets_iris_run_at_full_speed():
+    from iris import desktop
+    assert desktop.full_speed()
+
+
 def test_pointer_glides_then_sleeps_and_yields_to_the_mouse():
     desk, path = FakeDesktop((0, 0)), []
     p = Pointer(PX, move=lambda x, y: (path.append((time.perf_counter(), x, y)), desk.move(x, y)), where=desk.cursor).start()

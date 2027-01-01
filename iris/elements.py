@@ -1,4 +1,8 @@
-"""Finds what can be clicked near a point, through the interface Windows offers to screen readers."""
+"""Finds what can be clicked near a point, through the interface Windows offers to screen readers.
+
+Programs are asked what lies at points around the gaze. Browsers answer that question with a guess
+and correct it later, so they are asked for the list of everything clickable they show instead.
+"""
 
 import ctypes
 import os
@@ -11,30 +15,63 @@ from ctypes import wintypes
 import numpy as np
 
 from .desktop import user32
-from .picker import Item
+from .picker import LIMIT, Item
 
 SPACING = 22            # px between the points that are tested
 BUDGET = 0.45           # seconds a search may take
 PATIENCE = 300          # ms before a program that does not answer is given up on
 LARGEST = 0.12          # share of the screen above which something is an area, not a control
 PARENTS = 3             # levels searched upwards: the text of a button sits inside the button
-NEAREST = 6             # found items whose middle is tested too
+LIST_PATIENCE = 800     # the same for the list of a whole page, which takes 50 to 150
+BROWSERS = {"Chrome_WidgetWin_1"}       # window class of Chrome, Edge and the programs built on them
+SECOND = 0.02           # seconds until a browser has corrected its guess
+WAKE = 0.25             # seconds a browser needs for its first list: it starts describing pages when first asked
+TALL = 36               # px; a link higher than this may be wrapped over two lines
 SHARED = 0.5            # part of the smaller one that two rects must share to be the same place
 
 # UI Automation: control types that are made to be clicked, and property numbers
 CLICKABLE = {50000, 50002, 50003, 50004, 50005, 50007, 50011, 50013, 50015, 50016, 50019, 50024, 50031}
-EDIT = 50004
+EDIT, LINK = 50004, 50005
 RECT, PROCESS, KIND, NAME, ENABLED, OFFSCREEN, INVOKE = 30001, 30002, 30003, 30005, 30010, 30022, 30031
 
 # Some programs draw their own title bar and tell screen readers nothing about its buttons.
 # Every window answers what lies under a pixel, though, because Windows itself needs to know.
 CAPTION = {8: "Minimize", 9: "Maximize", 20: "Close"}
-HIT_TEST, SKIP_HUNG, WIDEST = 0x0084, 0x0002, 120
+HIT_TEST, SKIP_HUNG, WIDEST, ROOT = 0x0084, 0x0002, 120, 2
 
 user32.WindowFromPoint.argtypes, user32.WindowFromPoint.restype = (wintypes.POINT,), wintypes.HWND
+user32.GetAncestor.argtypes, user32.GetAncestor.restype = (wintypes.HWND, wintypes.UINT), wintypes.HWND
 user32.GetWindowRect.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.RECT))
 user32.SendMessageTimeoutW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM, wintypes.UINT,
                                        wintypes.UINT, ctypes.POINTER(ctypes.c_size_t))
+
+
+def window_at(spot):
+    """The program window under a point. Iris' own overlays let the question through."""
+    return user32.GetAncestor(user32.WindowFromPoint(wintypes.POINT(int(spot[0]), int(spot[1]))), ROOT)
+
+
+def is_browser(window):
+    name = ctypes.create_unicode_buffer(64)
+    user32.GetClassNameW(window, name, 64)
+    return name.value in BROWSERS
+
+
+def gap(rect, point):
+    """Distance from a point to a rect, 0 inside."""
+    return float(np.linalg.norm(point - np.clip(point, rect[:2], rect[2:])))
+
+
+def without_areas(items):
+    """Drops what only holds the real controls: pages mark whole rows and bars as clickable too."""
+    holds = lambda a, b: a != b and all(a[i] <= b[i] for i in (0, 1)) and all(a[i] >= b[i] for i in (2, 3))
+    inside = [sum(holds(i.rect, o.rect) and not same_size(i.rect, o.rect) for o in items) for i in items]
+    return [i for i, n in zip(items, inside) if n < (3 if i.name else 1)]
+
+
+def same_size(a, b):
+    area = lambda r: (r[2] - r[0]) * (r[3] - r[1])
+    return area(a) < 1.5 * area(b)
 
 
 def grow(hit, x, y, step=2):
@@ -88,6 +125,7 @@ class Finder:
         self.screen, self.log = np.asarray(screen, float), log
         self._jobs, self._found = queue.Queue(), queue.Queue()
         self._latest = 0
+        self._awake = set()         # browser windows that have answered before
         self.ready = threading.Event()
         self.failed = False
         self._thread = threading.Thread(target=self._run, name="elements", daemon=True)
@@ -138,7 +176,11 @@ class Finder:
             for number in (RECT, PROCESS, KIND, NAME, ENABLED, OFFSCREEN, INVOKE):
                 self._cache.AddProperty(number)
             self._walk = self._uia.ControlViewWalker
-            self._all = self._uia.CreateTrueCondition()
+            either = None
+            for number, value in [(KIND, k) for k in sorted(CLICKABLE)] + [(INVOKE, True)]:
+                one = self._uia.CreatePropertyCondition(number, value)
+                either = one if either is None else self._uia.CreateOrCondition(either, one)
+            self._visible = self._uia.CreateAndCondition(either, self._uia.CreatePropertyCondition(OFFSCREEN, False))
         except Exception as e:          # without it Iris still points and clicks
             self.failed = True
             self.log(f"Buttons cannot be found: {e}")
@@ -180,11 +222,16 @@ class Finder:
         return None, None
 
     def _search(self, point, radius):
-        found, dull, end = {}, set(), time.perf_counter() + BUDGET
+        found, dull, listed, end = {}, set(), set(), time.perf_counter() + BUDGET
         for spot in spiral(point, radius, self.screen):
             if time.perf_counter() > end:
                 break
-            if any(r[0] <= spot[0] < r[2] and r[1] <= spot[1] < r[3] for r in found):
+            window = window_at(spot)
+            if window in listed or any(r[0] <= spot[0] < r[2] and r[1] <= spot[1] < r[3] for r in found):
+                continue
+            if is_browser(window):
+                listed.add(window)
+                found.update({i.rect: i for i in self._listed(window, point, radius)})
                 continue
             try:
                 e = self._at(spot)
@@ -199,25 +246,70 @@ class Finder:
                 dull.add(area)
                 rect, name = caption(spot)
             if rect:
-                found[rect] = Item(rect, name, spot)
-        for item in list(found.values())[:NEAREST]:         # the nearest were found first
-            if time.perf_counter() > end:
-                break
-            middle = np.add(item.rect[:2], item.rect[2:]) / 2
-            try:
-                item.hollow = not self._holds(middle, item.rect, exact=True)
-            except self._error:
-                pass
+                found[rect] = Item(rect, name)
+                found[rect].element, found[rect].window = e, window
         return list(found.values())
 
-    def _holds(self, point, rect, exact=False):
+    def _listed(self, window, point, radius):
+        """Everything clickable near the point that a browser window shows."""
+        self._uia.TransactionTimeout = LIST_PATIENCE
+        try:
+            ask = lambda: self._uia.ElementFromHandle(window).FindAllBuildCache(
+                self._api.TreeScope_Descendants, self._visible, self._cache)
+            all_ = ask()
+            if window not in self._awake:
+                self._awake.add(window)
+                time.sleep(WAKE)
+                all_ = ask()
+            pairs = [(e, self._clickable(e)) for e in (all_.GetElement(i) for i in range(all_.Length))]
+        except self._error:             # closed, or a page too large to list in time
+            return []
+        finally:
+            self._uia.TransactionTimeout = PATIENCE
+        near = []
+        for e, rect in pairs:
+            if not rect or gap(rect, point) > radius:
+                continue
+            item = Item(rect, e.CachedName or "")
+            item.element, item.window = e, window
+            if window_at(np.add(rect[:2], rect[2:]) / 2) == window:     # not behind another window
+                near.append(item)
+        near = sorted(without_areas(near), key=lambda i: gap(i.rect, point))
+        for item in near[:LIMIT]:
+            if item.element.CachedControlType == LINK and item.rect[3] - item.rect[1] > TALL:
+                self._find_spot(item)
+        return near
+
+    def _find_spot(self, item):
+        """A link that wraps to a new line may have nothing in its middle: look for a spot that is on it."""
+        low, size = np.array(item.rect[:2], float), np.subtract(item.rect[2:], item.rect[:2])
+        for share in ((0.5, 0.5), (0.85, 0.25), (0.15, 0.75)):
+            try:
+                if self._holds(low + size * share, item.rect):
+                    item.spot = None if share == (0.5, 0.5) else low + size * share
+                    return
+            except self._error:
+                return
+
+    def _holds(self, point, rect):
         """Whether a click at this point would land on the control with this rect."""
+        if is_browser(window_at(point)):
+            self._at(point)             # the guess
+            time.sleep(SECOND)
         now = self._climb(self._at(point))[1] or caption(point)[0]
-        if now is None:
-            return False
-        return max(abs(a - b) for a, b in zip(now, rect)) <= 6 if exact else same_place(now, rect)
+        return now is not None and same_place(now, rect)
 
     def _same(self, item):
+        """Asks the control itself. What lies under its middle is only asked when the page was built anew."""
+        x, y = item.target
+        if item.window and window_at(item.target) != item.window:
+            return False
+        try:
+            rect = item.element and self._clickable(item.element.BuildUpdatedCache(self._cache))
+            if rect and rect[0] <= x < rect[2] and rect[1] <= y < rect[3]:
+                return True
+        except self._error:
+            pass
         try:
             return self._holds(item.target, item.rect)
         except self._error:
