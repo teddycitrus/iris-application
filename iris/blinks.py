@@ -31,6 +31,9 @@ REST = 0.14         # seconds of even lids inside a dip that mean looking down, 
 EVEN = 0.07         # movement that still counts as even
 SHUT = 0.20         # shut for this long with a HINT of opening in the middle is two blinks: a slow camera
 HINT = 0.02         # shows hardly more than that of the moment between them
+LEDGE = 0.08        # lids that stop this long on their way down and fall again blinked twice: seconds,
+FLAT = 0.16         # the most they move in that time and
+STEP = 0.20         # the least they fall after it, as shares of the dip
 
 
 class Lids:
@@ -70,6 +73,8 @@ class Lids:
             ref = np.maximum(ref, 0.75 * self.usual)
         self.ratio = openness / np.maximum(ref, 1e-6)
         self.closed = np.where(self.closed, self.ratio < REOPEN, self.ratio < CLOSE)
+        if self.closed.any():           # with low lids one eye passes the limit before the other: no wink
+            self.closed = self.ratio < REOPEN
         self._follow(openness, t)
 
         # Is the gaze estimate usable on this frame?
@@ -156,8 +161,11 @@ class Lids:
             and min(last) > 0.5 * self._top.mean()
 
     def _double(self, drop):
-        """Shut long enough for two blinks, with a trace of the eye opening between them."""
+        """Two blinks in one dip: a second fall on the way down, or shut for long with a trace of the eye opening between."""
         at, v = np.array(self._path).T
+        for i in range(int(v.argmin())):
+            if v[i] - v[i + 1] > STEP * drop and (v[:i][at[i] - at[:i] >= LEDGE] - v[i] < FLAT * drop).any():
+                return True
         shut = np.flatnonzero(v < v.min() + 0.35 * drop)
         if len(shut) < 4 or at[shut[-1]] - at[shut[0]] < SHUT:
             return False

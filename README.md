@@ -140,7 +140,7 @@ What happens to every frame, in order:
 3. Head pose comes from 16 points on the eye corners and nose. It says where the eyes are and how the head is turned, and never moves the cursor by itself.
 4. The eyes are cut out as seen from straight ahead at 60 cm: 160x96 around each eye, and a 256x64 strip with both. The first network reads one eye at a time and says how much to trust it, so an eye hidden by a turned head counts less. The strip network adds 40%. Without an NPU or GPU only the first one runs.
 5. The gaze ray is intersected with the screen plane, using the twelve numbers calibration found for you. What those get wrong for the way you sit right now is added on top: the misses of the calibration dots, those seen from a similar seat counting most.
-6. A blink is a quick dip and rise of both lids, measured as a share of how open they were a moment before, so it counts even when no frame shows the eye shut, and at the bottom of the screen, where the lids are half down already. A small bounce on the way makes it two, because between quick blinks the eye hardly opens. How deep and how close together is learned from you. Clicks need the eyes to have rested for 0.4 s first, or an item to have been outlined for 0.3 s, because people blink while they look around.
+6. A blink is a quick dip and rise of both lids, measured as a share of how open they were a moment before, so it counts even when no frame shows the eye shut, and at the bottom of the screen, where the lids are half down already. A small bounce on the way, or a stop on the way down followed by a second fall, makes it two, because between quick blinks the eye hardly opens. How deep and how close together is learned from you. Clicks need the eyes to have rested for 0.4 s first, or an item to have been outlined for 0.3 s, because people blink while they look around.
 7. The fixation filter averages the current resting point (up to 75 samples). It restarts when recent samples disagree with older ones by more than chance, measured in units of your own noise, and at least two samples must agree. After 2 s on one point it no longer creeps downwards, because lids droop while staring.
 8. When the eyes have rested for 0.35 s, a second thread asks Windows what can be clicked around that point. Title bars that programs draw themselves are measured pixel by pixel with hit tests. One item is selected at once. Several take turns for 1.25 s each, starting with the nearest, for three rounds. Looking away ends it.
 9. The pointer thread glides the real cursor there at 120 Hz and sleeps while it rests.
@@ -338,6 +338,8 @@ Natural double blinks recognised, by how far the lids were open before, as a sha
 |---|---|---|---|---|---|
 | drop measured against wide open (until January 2027) | 71 | 62 | 56 | 0 | 0 |
 | drop measured against the moment before | 91 | 91 | 91 | 89 | 89 |
+
+On a later evening the same user double blinked on cue 18 times, 15 of them with the eyes at an edge of the screen: 15 of the 18 were recognised, and all since a stop on the way down counts and low lids are no wink. Those two rules were made from the misses. On an hour of other people it adds one false double blink at most.
 
 **Cost.** Intel Core Ultra 7 258V on battery, 1280x720, face in view, without the button search. The webcam driver adds 5 to 8% of a core.
 

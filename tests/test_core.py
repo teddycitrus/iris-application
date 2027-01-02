@@ -526,6 +526,28 @@ def test_a_slow_camera_hardly_sees_the_eye_open_between_two_blinks():
         assert out == [f"blink-{times}"]
 
 
+def dip_of(before, right, left, after, fps):
+    """What one dip of both lids, as recorded from a user, is taken for."""
+    x, g, out = Lids([.78, .82]), Gestures(), []
+    x.depth, g.gap = .48, .30
+    for i, v in enumerate([before] * 30 + list(zip(right, left)) + [after] * 20):
+        x.update(np.array(v), i / fps)
+        out += g.update(x.closed, i / fps, x.dip, x.blinked, x.times)
+    return out
+
+
+def test_a_second_blink_on_the_way_down_of_the_first_counts():
+    assert dip_of((.73, .74), [.29, .22, .21, .08, .08, .12, .46, .67], [.38, .30, .27, .10, .06, .18, .45, .68], (.75, .75), 20.8) == ["blink-2"]
+    assert dip_of((.98, 1.02), [.46, .40, .40, .25, .37, .71, .85], [.68, .70, .62, .36, .49, .82, .87], (.97, .99), 15.6) == ["blink-2"]
+    # one slow blink falls all the way at once
+    assert dip_of((.73, .74), [.48, .31, .19, .08, .08, .12, .46, .67], [.50, .33, .20, .10, .06, .18, .45, .68], (.75, .75), 20.8) == ["blink-1"]
+
+
+def test_a_double_blink_with_low_lids_is_no_wink():
+    """One lid is past the limit for shut, the other just above it."""
+    assert dip_of((.66, .71), [.25, .29, .26, .19, .20, .38, .69], [.40, .41, .37, .34, .33, .47, .67], (.78, .77), 15.5) == ["blink-2"]
+
+
 def test_small_dips_and_looking_down_are_no_blinks():
     assert natural([1.5, 1.8], lowest=0.72) == []
     x, g, out = Lids(), Gestures(), []
