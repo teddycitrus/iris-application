@@ -33,6 +33,7 @@ SETTLE = 0.40           # seconds ignored after it lands, while the eyes catch u
 COLLECT = 0.70          # shortest time samples are taken for
 SAMPLES = 12            # and the fewest samples accepted
 PATIENCE = 4.0          # seconds after which a dot without enough samples is skipped
+JUMPED = 4.0            # degrees; gaze that moved further while a dot was measured came from somewhere else
 BLINKS, BLINK_TIME = 5, 20.0     # double blinks to practise, and seconds after which it goes on without
 BLINK_SPOTS = [(0.5, 0.5), (0.5, 0.97), (0.04, 0.05), (0.96, 0.92), (0.96, 0.05)]      # buttons live at the edges
 HEAD_TIME = 7.0
@@ -49,6 +50,14 @@ GOOD_PX, POOR_PX = 130, 220     # on a 1920 px wide screen
 
 BG, DOT, RING, HINT, TEXT, ACCENT = "#17191c", "#ffffff", "#4f5661", "#949dab", "#d5d9df", "#5fb3ff"
 BRIGHT, INK = "#eceef1", "#17191c"      # most pages are bright, which narrows pupils and lids
+
+
+def arrived(seen):
+    """The samples since the eyes last jumped: some dots are only looked at halfway through."""
+    if len(seen) < 6:
+        return seen
+    d = np.array([s.direction for s in seen])
+    return seen[-3:] if np.linalg.norm(np.median(d[-3:], 0) - np.median(d[:-3], 0)) > np.radians(JUMPED) else seen
 
 
 def rows_of(visits):
@@ -257,7 +266,7 @@ class CalibrationWindow:
             while self.inbox:
                 s = self.inbox.popleft()
                 if s.t > landed + SETTLE:
-                    rows.append(s)
+                    rows = arrived(rows + [s])
             need = min(len(rows) / SAMPLES, (now - SETTLE) / COLLECT)
             self.canvas.delete("all")
             self._dot(self.at, float(np.clip(need, 0, 1)))

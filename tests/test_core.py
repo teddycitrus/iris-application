@@ -149,6 +149,20 @@ def test_a_calibration_session_gives_an_accurate_model_despite_lag():
     assert np.mean(turned) < 0.6 * np.mean(unaware)
 
 
+def test_a_dot_that_is_looked_at_late_counts_from_when_the_eyes_arrive():
+    from types import SimpleNamespace
+    from iris.calibrate import arrived
+    rng, rows = np.random.default_rng(0), []
+    angle = np.radians([(8.0, 9.0)] * 9 + [(0.0, 0.0)] * 10) + np.radians(0.9) * rng.standard_normal((19, 2))
+    for i, (x, y) in enumerate(angle):
+        rows = arrived(rows + [SimpleNamespace(direction=np.array([np.sin(x), np.sin(y), -1.0]), t=i)])
+    assert 8 <= len(rows) <= 11 and rows[-1].t == 18
+    still = []
+    for x, y in np.radians(0.9) * rng.standard_normal((60, 2)):
+        still = arrived(still + [SimpleNamespace(direction=np.array([np.sin(x), np.sin(y), -1.0]), t=0)])
+    assert len(still) == 60
+
+
 def test_the_whole_calibration_runs_and_knows_three_ways_of_sitting(monkeypatch):
     from iris import calibrate
     from iris.tracker import Sample

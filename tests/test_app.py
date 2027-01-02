@@ -323,6 +323,22 @@ def test_own_movement_is_never_taken_for_the_mouse():
     assert phantom == 0
 
 
+def test_a_cursor_position_reported_late_is_not_taken_for_the_mouse():
+    desk, places = FakeDesktop((0, 0)), [(0, 0)]
+    where = lambda: places[-min(len(places), 3)]        # two steps behind, as Windows at times is
+    p = Pointer(PX, move=lambda x, y: (desk.move(x, y), places.append(tuple(desk.at))), where=where).start()
+    phantom = 0
+    for spot in ((1500, 900), (100, 200), (1800, 100)):
+        p.aim(spot)
+        for _ in range(60):
+            phantom += p.check_mouse()
+            time.sleep(0.003)
+    assert phantom == 0 and len(places) > 30
+    places += [(700, 650)] * 3              # now someone does move it
+    assert p.check_mouse()
+    p.stop()
+
+
 def test_a_click_right_after_a_look_goes_to_the_target_not_to_the_way_there():
     desk = FakeDesktop((300, 300))
     p = Pointer(PX, move=desk.move, where=desk.cursor).start()

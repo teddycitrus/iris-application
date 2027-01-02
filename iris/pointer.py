@@ -2,6 +2,7 @@
 
 import threading
 import time
+from collections import deque
 
 import numpy as np
 
@@ -12,6 +13,7 @@ RATE = 120              # cursor updates per second while it is moving
 STILL = 0.4             # px; closer than this the cursor rests and the thread sleeps
 TAKEOVER = 1.5          # seconds gaze stays quiet after the real mouse moves
 TAKEOVER_PX = 4
+LATE = 4                # own positions Windows may still report; it can be a step or so behind
 
 
 class Pointer:
@@ -23,6 +25,7 @@ class Pointer:
         self._glide = Glide()
         self._target = None
         self._last = None           # where this class last put the cursor
+        self._path = deque(maxlen=LATE)     # and the places before that
         self._hands_off = 0.0
         self._wake = threading.Condition()
         self._running = False
@@ -70,13 +73,16 @@ class Pointer:
         """Notice the real mouse and give it priority. Called once per camera frame."""
         with self._wake:        # or the thread may move the cursor between reading and comparing
             now = self._where()
-            if self._last is not None and max(abs(now[0] - self._last[0]), abs(now[1] - self._last[1])) > TAKEOVER_PX:
+            if self._last is not None and now not in self._path \
+                    and max(abs(now[0] - self._last[0]), abs(now[1] - self._last[1])) > TAKEOVER_PX:
                 self._hands_off = time.perf_counter() + TAKEOVER
                 self._target = None
                 self._last = now
+                self._path.clear()
         return self.mouse_in_use
 
     def _place(self, xy):
+        self._path.append(self._last or self._where())
         self._move(*xy)
         self._last = int(round(xy[0])), int(round(xy[1]))
 
