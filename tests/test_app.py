@@ -361,3 +361,18 @@ def test_pointer_glides_then_sleeps_and_yields_to_the_mouse():
 def test_plain_ascii(path):
     bad = re.findall(r"[^\x00-\x7f]", path.read_text(encoding="utf-8"))
     assert not bad, sorted(set(bad))
+
+
+def test_an_old_calibration_is_refreshed_at_the_start_and_kept_when_skipped(monkeypatch, tmp_path):
+    from iris import app
+    old, new, asked = ScreenModel(PX, CM), ScreenModel(PX, CM), []
+    monkeypatch.setattr(app, "calibrate", lambda tracker, px, cm, model=None: asked.append(model) or answer[0])
+    answer = [new]
+    assert app.ready(None, PX, CM, old) is old and not asked        # made just now
+    old.made -= app.SITTING + 1
+    assert app.ready(None, PX, CM, old) is new and asked == [old]
+    answer[0] = None                                                # Esc
+    assert app.ready(None, PX, CM, old) is old
+    assert app.ready(None, PX, CM, None) is None and asked[-1] is None
+    old.save(tmp_path / "c.json")
+    assert ScreenModel.load(PX, tmp_path / "c.json").made == old.made

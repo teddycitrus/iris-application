@@ -177,7 +177,7 @@ flowchart LR
     check -->|"good"| final["Refit on everything"] --> blinks["Blink practice<br/><sub>5 double blinks</sub>"]
     check -->|"poor"| dots
     clicks(["Mouse clicks and<br/>picked buttons"]) -.-> final
-    refresh(["5 refresh dots"]) -.-> final
+    refresh(["5 refresh dots<br/><sub>on request, or at the start after an hour</sub>"]) -.-> final
     past[("history.json<br/><sub>last 6 good calibrations</sub>")] -.-> fit
 ```
 
@@ -225,7 +225,7 @@ The first start compiles the models for your NPU or GPU, which can take half a m
 .venv\Scripts\python main.py
 ```
 
-The first run opens the calibration. After that Iris starts straight away with the saved one.
+The first run opens the calibration. After that Iris starts with the saved one. If that is over an hour old, five dots come first, because every sitting shifts the cursor a little: on recordings of one user from other sittings they brought the error from 109 to 72 px. Esc skips them.
 
 | option | effect |
 |---|---|

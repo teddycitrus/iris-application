@@ -121,6 +121,7 @@ class ScreenModel:
         self.distance = None
         self.blink = None       # how this user blinks: {"depth", "gap"}
         self.network = None     # which gaze network the samples came from
+        self.made = time.time()     # when the user last looked at dots for it
 
     def to_cm(self, px):
         px = np.atleast_2d(np.asarray(px, float))
@@ -187,7 +188,7 @@ class ScreenModel:
     def save(self, path=None):
         pack = lambda rows: [[r[0].tolist(), r[1].tolist(), r[2].tolist(), r[3]] for r in rows]
         data = {
-            "version": VERSION, "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "version": VERSION, "created": time.strftime("%Y-%m-%dT%H:%M:%S"), "made": self.made,
             "px": self.px.tolist(), "cm": self.cm.tolist(), "params": self.params.tolist(),
             "facing": self.facing.tolist(),
             "noise_px": np.asarray(self.noise_px).tolist(), "error_px": self.error_px,
@@ -214,6 +215,7 @@ class ScreenModel:
             m.noise_px = np.array(data["noise_px"])
             m.error_px, m.distance, m.network = data["error_px"], data["distance"], network
             m.blink = data.get("blink")
+            m.made = data.get("made", 0.0)
             m.eyes_open = None if data["eyes_open"] is None else np.array(data["eyes_open"])
             m.samples, m.clicks = unpack(data["samples"]), unpack(data["clicks"])
             m.memory = unpack(data.get("memory", []))

@@ -33,6 +33,7 @@ SCROLL_ZONE = 0.30          # top and bottom share of the screen where a right w
 SCROLL_STEP, SCROLL_EVERY = 100, 0.3
 LOOK_AWAY = 0.20            # gaze further outside the screen than this share freezes the cursor
 PAUSE, QUIT, REFRESH, CALIBRATE = "E", "Q", "R", "C"      # with Ctrl+Alt
+SITTING = 3600.0            # seconds; a calibration older than this is from another sitting and needs a refresh
 REACH = 1.6, 100, 220       # buttons are looked for within this many calibration errors, and px limits at 1920
 
 
@@ -282,11 +283,21 @@ def calibrate(tracker, px, cm, model=None):
     result = CalibrationWindow(tracker, px, cm, log, recall(px, network)).run(refresh=model)
     gc.collect()        # Tcl aborts the process if its window is collected on another thread
     if result is not None:
-        result.network = network
+        result.network, result.made = network, time.time()
         result.save()
         if model is None:
             remember(result, network)
     return result
+
+
+def ready(tracker, px, cm, model):
+    """The calibration to start with: a new one, or the saved one brought up to date for this sitting."""
+    if model is None:
+        return calibrate(tracker, px, cm)
+    if time.time() - model.made < SITTING:
+        return model
+    log("The calibration is over an hour old: look at 5 dots, or press Esc to go on without")
+    return calibrate(tracker, px, cm, model) or model
 
 
 def run(args):
@@ -299,8 +310,7 @@ def run(args):
     log(f"Networks on {tracker.gaze.device}{', trained on you' if tracker.gaze.personal else ''}")
     tracker.start()
     try:
-        if model is None:
-            model = calibrate(tracker, px, cm)
+        model = ready(tracker, px, cm, model)
         if model is None:
             return 0
         loop(tracker, model, px, cm, args)
