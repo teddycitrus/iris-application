@@ -288,6 +288,22 @@ def test_refresh_helps_when_followed_and_is_rejected_when_ignored():
     assert np.array_equal(model.params, before) and model.clicks == []
 
 
+def test_refresh_dots_start_a_new_sitting_when_they_are_all_off_the_same_way():
+    from iris.calibrate import REFRESH, refreshed
+    model = ScreenModel(PX, CM).fit(grid(5))
+    model.error_px, model.blink = 50.0, {"depth": 0.5, "gap": 0.3}
+    spots = [np.array(s) * PX for s in REFRESH]
+    later = lambda rows, turn: [(d + turn, o, xy) for d, o, xy in rows]
+    off = lambda m, rows: np.mean([np.linalg.norm(m(d, o) - xy) for d, o, xy in rows])
+    far, near = np.array([0, -0.07, 0]), np.array([0, -0.01, 0])
+    fresh = refreshed(model, later([seen(s) for s in spots], far), 220)
+    assert len(fresh.samples) == 5 and len(fresh.memory) == 25 and not fresh.clicks
+    assert off(fresh, later(grid(4), far)) < 0.3 * off(model, later(grid(4), far))
+    assert fresh.error_px == 50.0 and fresh.blink == model.blink and len(model.samples) == 25
+    same = refreshed(model, later([seen(s) for s in spots], near), 220)
+    assert len(same.samples) == 25 and len(same.clicks) == 5
+
+
 def test_a_camera_that_dies_is_reopened_and_then_reported(monkeypatch):
     from iris import camera
 

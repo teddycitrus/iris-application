@@ -25,6 +25,7 @@ POSTURES = [
      [(0.95, 0.94), (0.2, 0.94), (0.4, 0.55), (0.05, 0.1), (0.9, 0.4), (0.65, 0.3)],
      [(0.95, 0.06), (0.4, 0.08), (0.05, 0.6), (0.6, 0.9), (0.3, 0.35)]),
 ]
+SHIFTED = 90            # px at 1920; when the refresh dots are off together by more, the old dots are from another sitting
 REFRESH = [(0.5, 0.5), (0.14, 0.18), (0.86, 0.18), (0.86, 0.82), (0.14, 0.82)]
 
 TRAVEL = 0.40           # seconds the dot takes to move
@@ -120,8 +121,12 @@ def refreshed(model, rows, worst):
     if len(rows) < 3:
         return None
     fresh = copy.deepcopy(model)
-    for d, o, xy in rows:
-        fresh.add_click(d, o, xy, limit_px=np.inf)
+    shift = np.median([model(d, o) - xy for d, o, xy in rows], 0)
+    if np.linalg.norm(shift) > SHIFTED * model.px[0] / 1920:
+        fresh.next_sitting(rows)
+    else:
+        for d, o, xy in rows:
+            fresh.add_click(d, o, xy, limit_px=np.inf)
     error = np.mean([np.linalg.norm(fresh(d, o) - xy) for d, o, xy in rows])
     return fresh if error < worst else None
 

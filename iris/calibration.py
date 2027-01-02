@@ -111,8 +111,7 @@ class ScreenModel:
         self.params = np.zeros(len(NAMES))
         self.facing = np.zeros(5)       # how the head was turned during calibration
         self.samples = []       # (direction, pose, target cm, noise)
-        noise = MEMORY_NOISE * max(1.0, len(memory) / MEMORY_DOTS) ** 0.5
-        self.memory = [(*r[:3], noise) for r in memory]     # the same from earlier calibrations
+        self._remember(memory)
         self.clicks = []
         self.seats = None       # (posture, screen point, weight) of the dots, see `shift`
         self.noise_px = np.array([60.0, 60.0])
@@ -122,6 +121,10 @@ class ScreenModel:
         self.blink = None       # how this user blinks: {"depth", "gap"}
         self.network = None     # which gaze network the samples came from
         self.made = time.time()     # when the user last looked at dots for it
+
+    def _remember(self, rows):
+        noise = MEMORY_NOISE * max(1.0, len(rows) / MEMORY_DOTS) ** 0.5
+        self.memory = [(*r[:3], noise) for r in rows]       # samples from earlier calibrations
 
     def to_cm(self, px):
         px = np.atleast_2d(np.asarray(px, float))
@@ -174,6 +177,11 @@ class ScreenModel:
         self.params = solve(d, o - self.facing, t, [r[3] for r in rows], start=self.params)
         self._learn_shift()
         return self
+
+    def next_sitting(self, samples):
+        """Start over from a few dots, with everything known so far as memory."""
+        self._remember(self.memory + self.samples)
+        return self.fit(samples)
 
     def add_click(self, direction, pose, px, limit_px=350.0):
         """Learn from a click made with the real mouse, where the user was surely looking."""

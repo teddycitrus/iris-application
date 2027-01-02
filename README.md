@@ -184,6 +184,7 @@ flowchart LR
 Limits and guarantees:
 
 * All processing is local and Iris never uses the network.
+* When the five refresh dots are all off the same way by more than 90 px, they start a new sitting and the old calibration only counts as memory. Otherwise they are learned like clicks.
 * No image is ever stored. `calibration.json` and `history.json` in `%LOCALAPPDATA%\iris` hold gaze rays, eye positions and screen points.
 * A picked button is asked where it is right before the click. If it no longer covers the spot, or another window does, nothing is clicked.
 * A blink within 0.3 s after the selection moved on counts for the item before.
@@ -225,7 +226,7 @@ The first start compiles the models for your NPU or GPU, which can take half a m
 .venv\Scripts\python main.py
 ```
 
-The first run opens the calibration. After that Iris starts with the saved one. If that is over an hour old, five dots come first, because every sitting shifts the cursor a little: on recordings of one user from other sittings they brought the error from 109 to 72 px. Esc skips them.
+The first run opens the calibration. After that Iris starts with the saved one. If that is over an hour old, five dots come first, because every sitting shifts the cursor: calibrated in one sitting and used in another, recordings of one user were 122 px off without the five dots and 76 px with them. Esc skips them.
 
 | option | effect |
 |---|---|
