@@ -179,14 +179,14 @@ flowchart LR
     check -->|"good"| final["Refit on everything"] --> blinks["Blink practice<br/><sub>5 double blinks</sub>"]
     check -->|"poor"| dots
     clicks(["Mouse clicks and<br/>picked buttons"]) -.-> final
-    refresh(["5 refresh dots<br/><sub>on request, or at the start after an hour</sub>"]) -.-> final
+    refresh(["Refresh: 5 dots, moving dot<br/><sub>on request, or at the start after an hour</sub>"]) -.-> final
     past[("history.json<br/><sub>last 6 good calibrations</sub>")] -.-> fit
 ```
 
 Limits and guarantees:
 
 * All processing is local and Iris never uses the network.
-* When the five refresh dots are all off the same way by more than 90 px, they start a new sitting and the old calibration only counts as memory. Otherwise they are learned like clicks.
+* A refresh starts a new sitting: the older dots and clicks, at most 600, then only count as memory. If the moving dot was not followed, the five still dots do so only when they are all off the same way by more than 90 px; otherwise they are learned like clicks.
 * No image is ever stored. `calibration.json` and `history.json` in `%LOCALAPPDATA%\iris` hold gaze rays, eye positions and screen points.
 * A picked button is asked where it is right before the click. If it no longer covers the spot, or another window does, nothing is clicked.
 * A blink within 0.3 s after the selection moved on counts for the item before.
@@ -228,7 +228,7 @@ The first start compiles the models for your NPU or GPU, which can take half a m
 .venv\Scripts\python main.py
 ```
 
-The first run opens the calibration. After that Iris starts with the saved one. If that is over an hour old, five dots come first, because every sitting shifts the cursor: calibrated in one sitting and used in another, recordings of one user were 122 px off without the five dots and 76 px with them. Esc skips them.
+The first run opens the calibration. After that Iris starts with the saved one. If that is over an hour old, a refresh of about 25 s comes first: five dots on a dark screen, then a dot that moves across a bright one. Every sitting shifts the cursor, and a bright screen moves it down by another 50 px on average. In five rounds of one user, each after sitting down again, the saved calibration was 99 px off, 82 px with the five dots and 57 px with both. Esc skips it.
 
 | option | effect |
 |---|---|
@@ -253,7 +253,7 @@ The first run opens the calibration. After that Iris starts with the saved one. 
 | Left wink | Alt+Tab |
 | Hold a right wink with the cursor in the top or bottom 30% | scroll up or down |
 | Close both eyes 2 s, until the first tone | pause or resume |
-| Close both eyes 4 s, until the second tone | refresh the calibration with 5 dots |
+| Close both eyes 4 s, until the second tone | refresh the calibration, 25 s |
 | Ctrl+Alt+E, R, C, Q | pause, refresh, calibrate, quit |
 
 ### Settings
@@ -276,6 +276,7 @@ Refresh whenever the cursor has drifted, for example after changing how you sit.
 ### Getting the Best Accuracy
 
 * Light your face from the front. When it is dark, or bright behind you, the camera slows down and the picture gets noisy: one user went from 85 to 181 px at 20 frames per second. `--show` displays the rate, in orange below 24.
+* In a dark room, keep something bright on the screen. With the light off and a dark screen the camera did not find the face at all.
 * Sit in front of the camera, 40 to 70 cm away.
 * Avoid reflections on glasses.
 

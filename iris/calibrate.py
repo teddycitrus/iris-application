@@ -26,7 +26,9 @@ POSTURES = [
      [(0.95, 0.06), (0.4, 0.08), (0.05, 0.6), (0.6, 0.9), (0.3, 0.35)]),
 ]
 SHIFTED = 90            # px at 1920; when the refresh dots are off together by more, the old dots are from another sitting
-REFRESH = [(0.5, 0.5), (0.14, 0.18), (0.86, 0.18), (0.86, 0.82), (0.14, 0.82)]
+REFRESH = [(0.5, 0.5), (0.14, 0.18), (0.86, 0.18), (0.86, 0.82), (0.14, 0.82)]     # on a dark screen, then
+ENOUGH = 10             # rows that can stand for a sitting of their own, with the older ones as memory
+SWEEP = 12.0            # seconds of a moving dot on a bright one: the estimate is lower there, by 50 px on average
 
 TRAVEL = 0.40           # seconds the dot takes to move
 SETTLE = 0.40           # seconds ignored after it lands, while the eyes catch up
@@ -50,6 +52,11 @@ GOOD_PX, POOR_PX = 130, 220     # on a 1920 px wide screen
 
 BG, DOT, RING, HINT, TEXT, ACCENT = "#17191c", "#ffffff", "#4f5661", "#949dab", "#d5d9df", "#5fb3ff"
 BRIGHT, INK = "#eceef1", "#17191c"      # most pages are bright, which narrows pupils and lids
+
+
+def sweep(p):
+    """Where the moving dot of a refresh is at the share p of its way: one smooth line past every part of the screen."""
+    return 0.5 + 0.45 * np.sin(2 * np.pi * (p + 0.375)), 0.5 + 0.44 * np.sin(2 * np.pi * (1.5 * p + 0.875))
 
 
 def arrived(seen):
@@ -126,12 +133,12 @@ def light_effect(model, visits, lit):
 
 
 def refreshed(model, rows, worst):
-    """A copy of the model that also learned the refresh dots, or None if they make no sense."""
+    """A copy of the model that also learned the rows of a refresh, or None if they make no sense."""
     if len(rows) < 3:
         return None
     fresh = copy.deepcopy(model)
     shift = np.median([model(d, o) - xy for d, o, xy in rows], 0)
-    if np.linalg.norm(shift) > SHIFTED * model.px[0] / 1920:
+    if len(rows) >= ENOUGH or np.linalg.norm(shift) > SHIFTED * model.px[0] / 1920:
         fresh.next_sitting(rows)
     else:
         for d, o, xy in rows:
@@ -309,10 +316,14 @@ class CalibrationWindow:
         yield from self._visit(LOOP[0])
         corners = np.array(LOOP) * self.px
         ends = np.r_[0, np.cumsum(np.linalg.norm(np.diff(corners, axis=0), axis=1))] / (SPEED * self.px[0] / 1920)
+        return (yield from self._trail(lambda now: [np.interp(now, ends, corners[:, k]) for k in (0, 1)], ends[-1]))
+
+    def _trail(self, where, seconds):
+        """The dot moves to where(time). Returns its track and the samples taken meanwhile."""
         self.inbox.clear()
         t0, track, rows = time.perf_counter(), [], []
-        while (now := time.perf_counter() - t0) < ends[-1]:
-            self.at = np.array([np.interp(now, ends, corners[:, k]) for k in (0, 1)])
+        while (now := time.perf_counter() - t0) < seconds:
+            self.at = np.array(where(now))
             track.append((t0 + now, *self.at))
             rows += [self.inbox.popleft() for _ in range(len(self.inbox))]
             self.canvas.delete("all")
@@ -446,11 +457,16 @@ class CalibrationWindow:
             yield
 
     def _refresh(self, model):
-        """Five quick dots that correct an existing calibration for how the user sits now."""
+        """Fits an existing calibration to how the user sits now: dots on a dark screen, a moving dot on a bright one."""
         yield from self._wait_for_face("Look at the dot")
         visits = []
         for spot in REFRESH:
             visits.append((yield from self._visit(spot)))
-        fresh = refreshed(model, rows_of(visits), POOR_PX * self.px[0] / 1920)
+        yield from self._light(True)
+        visits.append((yield from self._visit(sweep(0))))
+        track, followed = yield from self._trail(lambda now: np.array(sweep(now / SWEEP)) * self.px, SWEEP)
+        rows = rows_of(visits)
+        rows += follow_rows(self.px, self.cm, track, followed, rows, model.memory + model.samples)
+        fresh = refreshed(model, rows, POOR_PX * self.px[0] / 1920)
         self.log("Refreshed the calibration" if fresh else "Refresh did not fit your gaze; kept the old calibration")
         self.model = fresh

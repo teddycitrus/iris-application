@@ -318,6 +318,42 @@ def test_refresh_dots_start_a_new_sitting_when_they_are_all_off_the_same_way():
     assert len(same.samples) == 25 and len(same.clicks) == 5
 
 
+def test_a_whole_refresh_shows_both_brightnesses_and_fits_the_new_sitting(monkeypatch):
+    from iris import calibrate
+    from iris.tracker import Sample
+    clock, rng, said, turn, past, light = [0.0], np.random.default_rng(0), [], np.array([0.02, -0.07, 0]), [], []
+    monkeypatch.setattr(calibrate, "time", type("Clock", (), {"perf_counter": staticmethod(lambda: clock[0])}))
+    window = calibrate.CalibrationWindow(type("Tracker", (), {"lids": Lids()})(), PX, CM, said.append)
+    window.canvas = type("Canvas", (), {"__getattr__": lambda self, name: lambda *a, **k: None})()
+    window.at, model = window.px / 2, ScreenModel(PX, CM).fit(grid(5))
+    steps = window._refresh(model)
+    with pytest.raises(StopIteration):
+        while clock[0] < 60:
+            next(steps)
+            clock[0] += 1 / 20
+            past.append(window.at.copy())
+            light.append(window.bright)
+            d, o, _ = seen(past[max(0, len(past) - 4)], noise=0.01, rng=rng)
+            window._receive(Sample(clock[0], d + turn, o, np.array([0.9, 0.9]), np.array([False, False]), True))
+    fresh, spots = window.model, np.array(past)[np.array(light)] / PX
+    assert clock[0] < 30 and light.count(True) > 200 and light.count(False) > 120
+    assert (spots.min(0) < 0.1).all() and (spots.max(0) > 0.9).all()
+    off = lambda m: np.mean([np.linalg.norm(m(d + turn, o) - xy) for d, o, xy in grid(4)])
+    assert off(model) > 150 and off(fresh) < 40
+    assert len(fresh.samples) >= calibrate.ENOUGH and len(fresh.memory) == 25 and "Refreshed" in said[-1]
+
+
+def test_a_new_sitting_remembers_what_clicks_taught_and_forgets_the_oldest(monkeypatch):
+    model = ScreenModel(PX, CM).fit(grid(3))
+    assert model.add_click(*seen((700, 500)))
+    model.next_sitting(grid(4))
+    assert len(model.samples) == 16 and len(model.memory) == 10 and not model.clicks
+    assert np.allclose(model.memory[-1][2], cm((700, 500)))
+    monkeypatch.setattr(calibration, "MAX_MEMORY", 20)
+    model.next_sitting(grid(2))
+    assert len(model.memory) == 20 and np.allclose(model.memory[-1][2], cm((1840, 1120)))
+
+
 def test_a_camera_that_dies_is_reopened_and_then_reported(monkeypatch):
     from iris import camera
 

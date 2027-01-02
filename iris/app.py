@@ -296,7 +296,7 @@ def ready(tracker, px, cm, model):
         return calibrate(tracker, px, cm)
     if time.time() - model.made < SITTING:
         return model
-    log("The calibration is over an hour old: look at 5 dots, or press Esc to go on without")
+    log("The calibration is over an hour old: follow the dot for 25 s, or press Esc to go on without")
     return calibrate(tracker, px, cm, model) or model
 
 

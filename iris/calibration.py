@@ -35,6 +35,7 @@ CLICK_NOISE = 1.2       # cm; clicks are recent, so they outweigh the original c
 FLATTEST = 0.4          # cosine; a screen is not looked at from a flatter angle than this
 HUBER = 1.0             # samples further off than this many deviations lose influence
 MAX_CLICKS = 40
+MAX_MEMORY = 600        # rows of earlier sittings kept in a calibration, the newest
 
 
 def project(p, direction, pose):
@@ -180,7 +181,7 @@ class ScreenModel:
 
     def next_sitting(self, samples):
         """Start over from a few dots, with everything known so far as memory."""
-        self._remember(self.memory + self.samples)
+        self._remember((self.memory + self.samples + self.clicks)[-MAX_MEMORY:])
         return self.fit(samples)
 
     def add_click(self, direction, pose, px, limit_px=350.0):
