@@ -68,6 +68,8 @@
 <!-- ABOUT THE PROJECT -->
 ## About The Project
 
+<img width="800" alt="Iris demo at double speed: the cursor lands on each rectangle the user looks at, then a button is outlined, picked and clicked with a double blink; the corner shows both eyes, the error and a heat map of the gaze" src="docs/demo.gif" />
+
 Iris turns an ordinary webcam into an eye mouse for Windows. The cursor goes where you look, and blinks click. Everything runs on the laptop. Built at Hack The Valley X at UTSC, where it won the Future Impact category and placed 4th overall.
 
 * **Gaze cursor**: two small networks that see nothing but the eyes give a gaze ray, and geometry turns it into a point on your screen. The head pose is only used to cut out the eyes and to cancel head movement
